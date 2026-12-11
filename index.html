@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anatolia SNP Atlas — Kars et al. 2021</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M2 13.5c2.2-1.8 4.4-4 7.3-3.6 2.7.4 3.5-2.1 6.4-2.1 2.4 0 4.3 1.4 6.3 2.5-1.1 2.6-2.4 5.5-5.8 5.9-3 .3-4.6-1-7.4-.6-2.5.4-4.7 1.1-6.8-2.1Z"/>
+          <circle cx="9.2" cy="12.6" r="1.4" fill="currentColor" stroke="none"/>
+          <circle cx="15.8" cy="11.2" r="1.4" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>Anatolia SNP Atlas</h1>
+        <span class="brand-sub">Kars et al. 2021 · 773 WGS samples · 1,516,841 SNPs</span>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <form id="snp-search-form" class="search-form" autocomplete="off">
+        <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7.5"/>
+          <path d="m20 20-3.8-3.8"/>
+        </svg>
+        <input
+          id="snp-input"
+          type="text"
+          value="rs4307059"
+          placeholder="Search rsID or GRCh37 position (e.g. rs4307059, 5:25967703)"
+          aria-label="Search SNP by rsID or chromosome position"
+        />
+        <button type="submit" class="search-btn">Plot</button>
+      </form>
+      <div id="search-dropdown" class="search-dropdown hidden" role="listbox"></div>
+    </div>
+
+    <div class="topbar-actions">
+      <div id="preset-strip" class="preset-strip" aria-label="Example SNPs"></div>
+      <button id="btn-methodology" class="ghost-btn" type="button">Methodology</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Controls Rail -->
+    <aside class="rail rail-left" aria-label="Map controls and filters">
+      <section class="panel-section snp-hero">
+        <div class="snp-title-row">
+          <h2 id="snp-rsid">rs4307059</h2>
+          <span id="snp-locus" class="mono-pill">chr5:25,967,703</span>
+        </div>
+        <div id="snp-note" class="snp-note">5p14.1 · GRCh37</div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span class="kpi-label">Active cohort</span>
+            <strong id="kpi-n" class="kpi-val tabular">773</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Target freq</span>
+            <strong id="kpi-freq" class="kpi-val tabular">—</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Minor allele</span>
+            <strong id="kpi-maf" class="kpi-val tabular">—</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">HWE p</span>
+            <strong id="kpi-hwe" class="kpi-val tabular">—</strong>
+          </div>
+        </div>
+        <div id="search-error" class="inline-error hidden"></div>
+      </section>
+
+      <section class="panel-section">
+        <div class="section-head">
+          <h3>Display Metric</h3>
+          <span class="hint">GRCh37 strand</span>
+        </div>
+        <div class="segmented" role="group" aria-label="Metric type">
+          <button type="button" class="seg-btn active" data-mode="allele">Single Allele</button>
+          <button type="button" class="seg-btn" data-mode="genotype">Genotype</button>
+          <button type="button" class="seg-btn" data-mode="carrier">Carrier</button>
+        </div>
+        <div id="target-list" class="target-list"></div>
+      </section>
+
+      <section class="panel-section">
+        <div class="section-head">
+          <h3>Map Layer</h3>
+        </div>
+        <div class="layer-grid" role="group" aria-label="Map visualization mode">
+          <button type="button" class="layer-btn active" data-layer="surface">Smooth IDW</button>
+          <button type="button" class="layer-btn" data-layer="kars6">6 Regions</button>
+          <button type="button" class="layer-btn" data-layer="nuts7">7 Regions</button>
+          <button type="button" class="layer-btn" data-layer="prov81">81 Provinces</button>
+        </div>
+
+        <div id="ctrl-sigma" class="slider-row">
+          <div class="slider-labels">
+            <label for="sigma-slider">Smoothing radius</label>
+            <span id="sigma-val" class="tabular">125 km</span>
+          </div>
+          <input id="sigma-slider" type="range" min="55" max="260" step="5" value="125" />
+        </div>
+
+        <div id="ctrl-minn" class="slider-row hidden">
+          <div class="slider-labels">
+            <label for="minn-slider">Min samples per province</label>
+            <span id="minn-val" class="tabular">2</span>
+          </div>
+          <input id="minn-slider" type="range" min="1" max="10" step="1" value="2" />
+        </div>
+
+        <div class="check-stack">
+          <label class="check-item">
+            <input id="chk-dots" type="checkbox" checked />
+            <span>Show individual samples</span>
+          </label>
+          <label class="check-item">
+            <input id="chk-labels" type="checkbox" checked />
+            <span>Show region summaries / names</span>
+          </label>
+          <label class="check-item">
+            <input id="chk-ancestral" type="checkbox" />
+            <span>Broader ancestral framing (+Balkans, Caucasus, Levant)</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <div class="section-head">
+          <h3>Sample Filters</h3>
+          <button id="btn-reset-filters" class="link-btn" type="button">Reset</button>
+        </div>
+
+        <label class="field-label">Geographic placement basis</label>
+        <div class="segmented segmented-sm" role="group" aria-label="Placement basis">
+          <button type="button" class="seg-btn active" data-basis="all">All (773)</button>
+          <button type="button" class="seg-btn" data-basis="unmixed">No Mixed</button>
+          <button type="button" class="seg-btn" data-basis="conclusive">TR-X Only</button>
+        </div>
+
+        <label class="field-label" for="region-chips">Assigned macro-region</label>
+        <div id="region-chips" class="chip-grid"></div>
+
+        <label class="field-label" for="group-select">Genetic group (sample sheet)</label>
+        <select id="group-select" class="select-input"></select>
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="sex-select">Sex</label>
+            <select id="sex-select" class="select-input">
+              <option value="all">All</option>
+              <option value="male">Male (XY)</option>
+              <option value="female">Female (XX)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="conf-select">Confidence</label>
+            <select id="conf-select" class="select-input">
+              <option value="all">All tiers</option>
+              <option value="high">High only</option>
+              <option value="high_med">High + Med</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="check-item mt-sm">
+          <input id="chk-relatives" type="checkbox" checked />
+          <span>Include 1st-degree relatives (3)</span>
+        </label>
+      </section>
+    </aside>
+
+    <!-- Center Map Canvas -->
+    <section class="map-stage" id="map-stage" aria-label="Interactive SNP distribution map">
+      <div class="map-banner">
+        <span id="banner-metric" class="banner-title">rs4307059 · Allele T frequency</span>
+        <span id="banner-scope" class="banner-sub">n = 773 samples · Smooth Gaussian kernel (σ = 125 km)</span>
+      </div>
+
+      <div class="map-toolbar">
+        <button id="btn-scale-mode" class="tool-pill" type="button" title="Toggle between automatic data range and fixed 0–100% scale">Auto scale</button>
+        <button id="btn-palette" class="tool-pill" type="button" title="Switch color palette">Terracotta</button>
+        <div class="zoom-group">
+          <button id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="btn-zoom-reset" type="button" title="Reset view" aria-label="Reset view">⟲</button>
+        </div>
+        <button id="btn-export-png" class="tool-pill" type="button">PNG</button>
+        <button id="btn-export-csv" class="tool-pill" type="button">CSV</button>
+      </div>
+
+      <canvas id="surface-canvas" class="surface-canvas"></canvas>
+      <svg id="map-svg" class="map-svg" aria-label="Map of Türkiye"></svg>
+
+      <div class="legend-card" id="legend-card">
+        <div class="legend-head">
+          <span id="legend-title">Allele T frequency</span>
+          <span id="legend-range-tag" class="legend-tag">auto</span>
+        </div>
+        <div id="legend-bar" class="legend-bar"></div>
+        <div class="legend-ticks tabular">
+          <span id="tick-min">0%</span>
+          <span id="tick-mid">50%</span>
+          <span id="tick-max">100%</span>
+        </div>
+        <div id="dot-legend" class="dot-legend"></div>
+        <div class="ring-legend">
+          <span><i class="ring-demo conclusive"></i> Conclusive TR-X ID</span>
+          <span><i class="ring-demo inferred"></i> G25 inferred</span>
+        </div>
+      </div>
+
+      <div id="tooltip" class="tooltip hidden" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- Right Inspector Rail -->
+    <aside class="rail rail-right" aria-label="Statistical summary and sample inspector">
+      <div class="tab-bar" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="summary" role="tab" aria-selected="true">Summary</button>
+        <button type="button" class="tab-btn" data-tab="sample" role="tab" aria-selected="false">Sample</button>
+        <button type="button" class="tab-btn" data-tab="table" role="tab" aria-selected="false">Table</button>
+      </div>
+
+      <div id="tab-summary" class="tab-pane active">
+        <section class="panel-section">
+          <div class="section-head">
+            <h3>Kars Macro-Regions (6)</h3>
+            <span class="hint">Wilson 95% CI</span>
+          </div>
+          <div id="chart-regions" class="bar-chart"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h3>Geographic &amp; Ancestry Clines</h3>
+            <span class="hint">Pearson r</span>
+          </div>
+          <div id="cline-grid" class="cline-grid"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h3>Genetic Groups</h3>
+            <button id="btn-sort-groups" class="link-btn" type="button">Sort by freq</button>
+          </div>
+          <div id="chart-groups" class="bar-chart bar-chart-compact"></div>
+        </section>
+
+        <section class="panel-section" id="hwe-section">
+          <div class="section-head">
+            <h3>Genotypes vs. HWE</h3>
+            <span id="hwe-badge" class="hint">—</span>
+          </div>
+          <div id="hwe-table" class="hwe-table tabular"></div>
+        </section>
+
+        <p class="disclaimer">
+          289 unique samples carry conclusive <code>TR-B/W/N/C/S/E</code> macro-region IDs from Kars et al. 2021. Sub-regional coordinates and the remaining samples are inferred from scaled Global25 Euclidean distances and 2-way oracles against the Moriopoulos 2026 modern collection.
+        </p>
+      </div>
+
+      <div id="tab-sample" class="tab-pane">
+        <section class="panel-section">
+          <input id="sample-find-input" class="select-input" type="text" placeholder="Jump to SRS ID, LabID, TR-N83, GEDmatch…" />
+          <div id="sample-find-list" class="mini-results hidden"></div>
+        </section>
+        <div id="sample-detail" class="sample-detail">
+          <div class="empty-state">Click any sample dot on the map or pick a row in the Table tab to inspect its Moriopoulos G25 distances, 2-way oracles, haplogroups, and Dodecad-K12b breakdown.</div>
+        </div>
+      </div>
+
+      <div id="tab-table" class="tab-pane">
+        <section class="panel-section table-controls">
+          <input id="table-filter" class="select-input" type="text" placeholder="Filter ID, province, group, ref…" />
+          <select id="table-sort" class="select-input">
+            <option value="id">Sort: ID</option>
+            <option value="gt">Sort: Genotype</option>
+            <option value="reg">Sort: Region</option>
+            <option value="prov">Sort: Province</option>
+            <option value="dist">Sort: Closest G25 dist</option>
+            <option value="ee">Sort: East Eurasian %</option>
+          </select>
+        </section>
+        <div id="table-meta" class="table-meta tabular"></div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Sample</th>
+                <th>GT</th>
+                <th>Reg</th>
+                <th>Province</th>
+                <th>Top Moriopoulos</th>
+              </tr>
+            </thead>
+            <tbody id="sample-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Methodology Modal -->
+  <div id="modal-methodology" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" data-close="modal"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-title">Data Sources &amp; Geolocation Methodology</h2>
+        <button type="button" class="close-btn" data-close="modal" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body" id="methodology-body"></div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
