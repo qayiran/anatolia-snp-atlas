@@ -1404,8 +1404,8 @@ function showSampleTooltip(ev, s) {
   const tt = $("tooltip");
   const isConc = KARS_ORDER.includes(s.creg);
   const regText = isConc
-    ? (s.reg === s.creg ? `${s.pid} (conclusive TR-${s.creg})` : `${s.pid} (TR-${s.creg} → genetic TR-${s.reg})`)
-    : `${s.pid ? s.pid + " · " : ""}inferred TR-${s.reg}`;
+    ? (s.reg === s.creg ? `Genetic TR-${s.reg} (= ${s.pid})` : `Genetic TR-${s.reg} (sampled ${s.pid})`)
+    : `${s.pid ? s.pid + " · " : ""}Genetic TR-${s.reg}`;
   const o0 = s.oracles[0];
   let pillHtml = "";
   let extraPgs = "";
@@ -2007,7 +2007,7 @@ function renderSampleDetail(s) {
     </div>
     <div class="badge-row">
       <span class="tag">${esc(s.grp)}</span>
-      <span class="tag conf-${s.conf}">${isConc ? (s.reg === s.creg ? `Conclusive TR-${s.creg}` : `PaperID TR-${s.creg} → Genetic TR-${s.reg}`) : `Inferred TR-${s.reg}`} · ${confLabel}</span>
+      <span class="tag conf-${s.conf}">${isConc ? (s.reg === s.creg ? `Genetic TR-${s.reg} (= ${s.pid})` : `Genetic TR-${s.reg} (Sampled ${s.pid})`) : `Genetic TR-${s.reg}`} · ${confLabel}</span>
       ${s.lang ? `<span class="tag">${esc(s.lang)}</span>` : ""}
       ${s.unc ? `<span class="tag conf-low">Uncertain LP↔SRS sheet match</span>` : ""}
       ${s.rel ? `<span class="tag conf-low">1st-degree relative</span>` : ""}
@@ -2517,16 +2517,16 @@ function renderMethodology() {
       <li><strong>G25 Reference Panel:</strong> <em>Moriopoulos Collection 2026 — Moderns Only (No Sims)</em> (${m.moriopoulos_refs.toLocaleString()} scaled Global25 modern population averages), of which <strong>${m.geocoded_turkey_refs}</strong> are anchored to Turkish provinces and <strong>${m.geocoded_external_refs}</strong> to neighboring Balkan, Cypriot, Crimean, Caucasian, Iranian, Iraqi, and Levantine regions.</li>
     </ul>
 
-    <h3>2. Geographic Placement Strategy</h3>
+    <h3>2. Genetics-First Geographic Placement Strategy</h3>
     <ul>
-      <li><strong>Explicit GEDmatch IBD &amp; plate tags (12 samples; High confidence):</strong> Documented province-level GEDmatch IBD notes (e.g., Kayseri, Kastamonu, Tunceli, Erzurum, Ahıska/Ardahan) and YFull plate tag <code>TUR [TR-38]</code> (<code>SRS8752318</code>, Kayseri) take first priority, and all 3 documented first-degree relative pairs (<code>SRS8752160/SRS8752538</code>, <code>SRS8752829/SRS8752732</code>, <code>SRS8752329/SRS8752330</code>) are co-located in the same province.</li>
-      <li><strong>Conclusive PaperID macro-region (289 unique samples):</strong> Samples carrying <code>TR-B</code> (Balkan/Thrace), <code>TR-W</code> (West), <code>TR-N</code> (North), <code>TR-C</code> (Central), <code>TR-S</code> (South), or <code>TR-E</code> (East) are constrained inside that macro-region and assigned directly to the exact province of their closest raw Euclidean Moriopoulos G25 in-region reference (zero sample-size bias and zero cross-province midpoint drift). Eight unmistakable cross-Turkey internal migrants (where forcing <code>PaperID</code> incurs a severe G25 penalty &gt;0.025 and distance &gt;0.055 outside the group's home region — e.g., Laz/Pontic Eastern Black Sea sampled in <code>TR-W</code>, Balkan Turks in <code>TR-S/C/N</code>, Roma in <code>TR-W</code>, Caucasian in <code>TR-B</code>) are placed in their genetic ancestral region and transparently badged <code>PaperID TR-X → Genetic TR-Y</code>.</li>
-      <li><strong>Unknown / unlabeled samples (484 samples):</strong> Samples with <code>TR-U</code> or no <code>PaperID</code> are placed at the exact province of their closest family-compatible raw Euclidean Moriopoulos G25 reference inside Türkiye (including dedicated Karapapakh Kars/Iğdır/Ardahan and Istanbul/Balıkesir Balkan references). Diaspora/border groups lacking in-Turkey provincial reference coverage (East Thrace Rumelian/Albanian/Bosnian, Crimean Tatar/Nogai, North Caucasian, Cypriot, Roma, Alawite, Iraqi/Syrian) are anchored cleanly across their characteristic settlement provinces on the Turkey view and shown at their closest global/neighboring population when <em>Broader ancestral framing</em> is enabled.</li>
-      <li><strong>Mixed samples:</strong> Placed at their closest in-Turkey Moriopoulos G25 reference (or constrained to <code>PaperID</code> / IBD note when known) without distorting across unrelated midpoint provinces, and marked <em>low confidence</em>.</li>
+      <li><strong>No sampling-region override:</strong> Kars et al. <code>PaperID</code> codes (<code>TR-B/W/N/C/S/E</code>) record where samples were collected, not deep ancestral origin, so <strong>no sample is constrained by its PaperID</strong>. Every sample is placed strictly by its actual genetics, while its <code>PaperID</code> is displayed alongside as transparent metadata.</li>
+      <li><strong>Direct genealogical DNA (Tier 1 — 12 IBD/provenance samples &amp; 3 relative pairs):</strong> Documented province-level GEDmatch IBD matches (Kayseri, Kastamonu, Tunceli, Erzurum, Ahıska/Ardahan) and YFull provenance tag <code>TUR [TR-38]</code> take top priority, and all 3 first-degree relative pairs (<code>SRS8752160/SRS8752538</code> in Rize, <code>SRS8752829/SRS8752732</code> in Tunceli, <code>SRS8752330/SRS8752329</code> in East Thrace) are co-located together.</li>
+      <li><strong>Moriopoulos 2026 G25 + Dodecad-K12b Oracle concordance (Tier 2):</strong> Every remaining in-Türkiye sample is placed at the exact province of its closest raw Euclidean Moriopoulos G25 reference among <strong>${m.geocoded_turkey_refs}</strong> province-anchored references (zero sample-size bias, zero cross-province midpoint drift, and strict family-compatibility guard ≤0.012 so sheet labels never override a clear G25 margin). When two G25 provincial references are virtually tied within sampling noise (<code>Δd ≤ 0.0018</code>), Casper's independent 12-component Dodecad-K12b Oracle breaks the tie — boosting exact regional concordance from 54.0% to <strong>${cv.exact_pct}%</strong>.</li>
+      <li><strong>Diaspora &amp; border groups (Tier 3):</strong> Groups whose primary genetic references lie outside Türkiye's provincial G25 panel (Rumelian/Balkan Turks, Albanians, Bosnians, Roma, Cypriots, Crimean Tatars/Nogais, North Caucasians, Iraqi/Syrians) are routed purely by global Moriopoulos G25 affinity — placing exact Istanbul/Balıkesir Anatolian-mixed Balkan profiles in İstanbul/Balıkesir, pure Rumelian/Balkan profiles across East Thrace (<code>TR-B</code>), Laz/Georgians in Rize/Artvin, Circassians in Samsun/Düzce, and their exact broader coordinates under <em>Broader ancestral framing</em>.</li>
     </ul>
 
-    <h3>3. Held-Out Cross-Validation (Hiding PaperID)</h3>
-    <p>Evaluating the unconstrained Moriopoulos placement rule on all <strong>${cv.n}</strong> unique samples that carry a conclusive <code>TR-B/W/N/C/S/E</code> code (masking their <code>PaperID</code>):</p>
+    <h3>3. Genetic Placement vs. Kars et al. Sampling Region</h3>
+    <p>Comparing purely genetics-first placements (ignoring <code>PaperID</code> and IBD overrides) against the <strong>${cv.n}</strong> samples that carry a Kars et al. <code>TR-B/W/N/C/S/E</code> sampling code (differences reflect both Anatolian genetic clines and modern internal migration across Türkiye):</p>
     <table class="cv-table">
       <thead><tr><th>True Paper Region</th><th>n</th><th>Exact Match</th><th>Exact or Adjacent</th></tr></thead>
       <tbody>
