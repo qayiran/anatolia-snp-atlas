@@ -80,6 +80,29 @@ const PALETTES = {
   },
 };
 
+const PGS_PALETTES = {
+  terracotta: {
+    name: "Blue–Red",
+    stops: [
+      [0.0, [34, 88, 138]],
+      [0.25, [132, 176, 209]],
+      [0.5, [246, 243, 235]],
+      [0.75, [222, 138, 92]],
+      [1.0, [154, 30, 26]],
+    ],
+  },
+  teal: {
+    name: "Plum–Teal",
+    stops: [
+      [0.0, [94, 50, 120]],
+      [0.25, [178, 148, 200]],
+      [0.5, [245, 244, 238]],
+      [0.75, [104, 178, 168]],
+      [1.0, [21, 79, 94]],
+    ],
+  },
+};
+
 // Albers Equal-Area Conic centered on Türkiye
 const DEG = Math.PI / 180;
 const PROJ = (() => {
@@ -132,6 +155,15 @@ const state = {
   sex: "all",
   conf: "all",
   includeRel: true,
+  // PGS mode (local only)
+  viewMode: "snp",   // "snp" | "pgs"
+  pgsData: null,
+  pgsMap: new Map(),
+  pgsCategory: "all", // "all" | "Physical" | "Coloration & Appearance" | "Psychiatric & Behavioral"
+  pgsSampleCat: "all",
+  pgsKey: "EYE",
+  pgsScale: "z",     // "z" | "shrunk"
+  pgsAdj: false,     // regress out top-10 G25 axes
   // UI
   groupSortByFreq: false,
   selectedId: null,
@@ -141,7 +173,6 @@ const state = {
   filtered: [],
   presetMap: new Map(),
 };
-
 
 // Pure-static HTTP Range reader for compressed genotype & SNP index shards
 const BASES = "ACGT";
@@ -521,6 +552,106 @@ function fmtP(p) {
   return p.toFixed(3);
 }
 
+function fmtSD(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const eps = 0.5 * Math.pow(10, -digits);
+  if (Math.abs(v) < eps) return `${(0).toFixed(digits)} SD`;
+  return `${v > 0 ? "+" : ""}${v.toFixed(digits)} SD`;
+}
+
+function normCDF(z) {
+  return 0.5 * erfcApprox(-z / Math.SQRT2);
+}
+
+function ordinalPct(prob) {
+  const n = Math.max(1, Math.min(99, Math.round(prob * 100)));
+  const mod100 = n % 100;
+  const suf = mod100 >= 11 && mod100 <= 13 ? "th" : n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th";
+  return `${n}${suf}`;
+}
+
+function activePgsTrait() {
+  return state.pgsMap.get(state.pgsKey) || (state.pgsData && state.pgsData.traits[0]) || null;
+}
+
+function pgsRawZ(trait, sIdx) {
+  return state.pgsAdj ? trait.z_adj[sIdx] : trait.z_raw[sIdx];
+}
+
+const PGS_CAT_ORDER = [
+  "Physical",
+  "Coloration & Appearance",
+  "Cognitive & Education",
+  "Personality",
+  "Psychiatric & Behavioral",
+];
+const PGS_CAT_SHORT = {
+  all: "All",
+  "Physical": "Physical",
+  "Coloration & Appearance": "Coloration",
+  "Cognitive & Education": "Cognitive",
+  "Personality": "Personality",
+  "Psychiatric & Behavioral": "Psychiatric",
+};
+
+function fmtSnpCount(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1000) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+
+function visiblePgsTraits(cat = state.pgsCategory) {
+  if (!state.pgsData) return [];
+  if (!cat || cat === "all") return state.pgsData.traits;
+  return state.pgsData.traits.filter((t) => t.category === cat);
+}
+
+function meanTraitProbs(tr, sampleList) {
+  if (!tr || !tr.probs || !sampleList || !sampleList.length) return null;
+  const k = tr.probs.labels.length;
+  const sums = new Array(k).fill(0);
+  const vals = tr.probs.values;
+  for (const s of sampleList) {
+    const row = vals[s.i];
+    if (!row) continue;
+    for (let j = 0; j < k; j++) sums[j] += row[j];
+  }
+  const n = sampleList.length;
+  return sums.map((v) => v / n);
+}
+
+function renderProbBarHtml(tr, probsArr) {
+  if (!tr || !tr.probs || !probsArr) return "";
+  const { labels, colors } = tr.probs;
+  const segs = probsArr
+    .map((p, i) => (p > 0.002 ? `<span style="width:${(p * 100).toFixed(1)}%;background:${colors[i]}" title="${esc(labels[i])}: ${(p * 100).toFixed(1)}%"></span>` : ""))
+    .join("");
+  const items = probsArr
+    .map((p, i) => ({ p, pct: Math.round(p * 100), lbl: labels[i], col: colors[i] }))
+    .filter((x) => x.pct > 0)
+    .map((x) => `<span class="pgs-prob-item"><i class="pgs-prob-swatch" style="background:${x.col}"></i>${esc(x.lbl)} <strong>${x.pct}%</strong></span>`)
+    .join("");
+  return `
+    <div class="pgs-prob-wrap">
+      <div class="pgs-prob-bar">${segs}</div>
+      <div class="pgs-prob-legend tabular">${items}</div>
+    </div>`;
+}
+
+function pgsVal(trait, sIdx) {
+  const z = pgsRawZ(trait, sIdx);
+  return state.pgsScale === "shrunk" ? trait.r * z : z;
+}
+
+function bucketMeanCI(b) {
+  if (!b || b.n <= 0) return [0, 0, 0, 0];
+  const mean = b.k / b.n;
+  const variance = Math.max(0, b.s2 / b.n - mean * mean);
+  const sd = Math.sqrt(variance);
+  const se = sd / Math.sqrt(b.n);
+  return [mean, mean - 1.96 * se, mean + 1.96 * se, sd];
+}
+
 function wilsonCI(k, n, z = 1.96) {
   if (n <= 0) return [0, 0, 0];
   const p = k / n;
@@ -564,9 +695,13 @@ function pearsonR(xs, ys) {
   return { r, p, n };
 }
 
+function activePalette() {
+  return state.viewMode === "pgs" ? PGS_PALETTES[state.paletteKey] : PALETTES[state.paletteKey];
+}
+
 function interpColorRGB(t) {
   const clamped = Math.max(0, Math.min(1, t));
-  const stops = PALETTES[state.paletteKey].stops;
+  const stops = activePalette().stops;
   for (let i = 0; i < stops.length - 1; i++) {
     const [t0, c0] = stops[i];
     const [t1, c1] = stops[i + 1];
@@ -585,6 +720,13 @@ function interpColorRGB(t) {
 function valueToColor(val) {
   const span = Math.max(1e-6, state.scaleMax - state.scaleMin);
   const [r, g, b] = interpColorRGB((val - state.scaleMin) / span);
+  return `rgb(${r},${g},${b})`;
+}
+
+function pgsDotColor(val, trait) {
+  const lim = state.pgsScale === "shrunk" ? 2.2 * trait.r : 2.2;
+  const t = (val + lim) / (2 * lim);
+  const [r, g, b] = interpColorRGB(t);
   return `rgb(${r},${g},${b})`;
 }
 
@@ -607,6 +749,11 @@ function buildGtColorMap(alleles, gtKeys) {
 
 // Per-sample numerator & denominator for the active metric
 function sampleStat(sIdx) {
+  if (state.viewMode === "pgs") {
+    const tr = activePgsTrait();
+    if (!tr) return null;
+    return [pgsVal(tr, sIdx), 1];
+  }
   const gt = state.gtStrings[sIdx];
   if (!gt || gt === "--") return null;
   if (state.mode === "allele") {
@@ -621,6 +768,12 @@ function sampleStat(sIdx) {
 }
 
 function metricLabel() {
+  if (state.viewMode === "pgs") {
+    const tr = activePgsTrait();
+    const adjTxt = state.pgsAdj ? "G25-adj. " : "";
+    const scTxt = state.pgsScale === "shrunk" ? "shrunk (r·z)" : "PGS (Z)";
+    return `${tr ? tr.name : "PGS"} · ${adjTxt}${scTxt}`;
+  }
   if (state.mode === "allele") return `Allele ${state.target} frequency`;
   if (state.mode === "genotype") return `Genotype ${fmtGt(state.target)} frequency`;
   return `${state.target}-carrier frequency`;
@@ -736,25 +889,56 @@ function applyFilters() {
 
 function aggregateBy(samples, keyFn) {
   const buckets = new Map();
+  const trackSamples = state.viewMode === "pgs" && Boolean(activePgsTrait()?.probs);
   for (const s of samples) {
     const st = sampleStat(s.i);
     if (!st) continue;
     const key = keyFn(s);
     let b = buckets.get(key);
     if (!b) {
-      b = { key, k: 0, denom: 0, n: 0, gts: {} };
+      b = { key, k: 0, denom: 0, s2: 0, n: 0, gts: {}, samples: trackSamples ? [] : null };
       buckets.set(key, b);
     }
     b.k += st[0];
     b.denom += st[1];
+    b.s2 += st[0] * st[0];
     b.n += 1;
-    const gt = state.gtStrings[s.i];
-    b.gts[gt] = (b.gts[gt] || 0) + 1;
+    if (trackSamples) b.samples.push(s);
+    if (state.viewMode === "snp") {
+      const gt = state.gtStrings[s.i];
+      b.gts[gt] = (b.gts[gt] || 0) + 1;
+    }
   }
   return buckets;
 }
 
 function computeScaleRange(agg) {
+  if (state.viewMode === "pgs") {
+    const tr = activePgsTrait();
+    const fixedLim = state.pgsScale === "shrunk" ? Math.max(0.15, Math.ceil((tr ? tr.r * 1.5 : 0.4) * 20) / 20) : 1.0;
+    if (!state.autoScale) {
+      state.scaleMin = -fixedLim;
+      state.scaleMax = fixedLim;
+      return;
+    }
+    const vals = [];
+    if (state.layer === "surface") {
+      const rAgg = aggregateBy(state.filtered, (s) => s.reg);
+      for (const b of rAgg.values()) if (b.n >= 3) vals.push(Math.abs(b.k / b.n));
+      const pAgg = aggregateBy(state.filtered, (s) => s.prov);
+      for (const b of pAgg.values()) if (b.n >= 6) vals.push(Math.abs(b.k / b.n));
+    } else {
+      const thresh = state.layer === "prov81" ? state.minN : 1;
+      for (const b of agg.values()) if (b.n >= thresh) vals.push(Math.abs(b.k / b.n));
+    }
+    const minLim = state.pgsScale === "shrunk" ? 0.12 : 0.35;
+    const rawMax = vals.length ? Math.max(...vals) * 1.18 : minLim;
+    const step = state.pgsScale === "shrunk" ? 0.05 : 0.1;
+    const lim = Math.max(minLim, Math.ceil(rawMax / step) * step);
+    state.scaleMin = -lim;
+    state.scaleMax = lim;
+    return;
+  }
   if (!state.autoScale) {
     state.scaleMin = 0;
     state.scaleMax = 1;
@@ -911,7 +1095,9 @@ function getActiveAggregation() {
 }
 
 function renderMapSVG() {
-  if (!state.snp || !state.provincesGeo) return;
+  if (!state.provincesGeo) return;
+  if (state.viewMode === "snp" && !state.snp) return;
+  if (state.viewMode === "pgs" && !activePgsTrait()) return;
   const svg = $("map-svg");
   const { width, height, scale, tx, ty } = state.view;
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -1030,6 +1216,7 @@ function renderMapSVG() {
       const bc = KARS_ORDER.includes(b.creg) ? 1 : 0;
       return ac - bc;
     });
+    const trActive = state.viewMode === "pgs" ? activePgsTrait() : null;
     for (const s of ordered) {
       const gt = state.gtStrings[s.i];
       const [lat, lon] = getCoords(s);
@@ -1040,11 +1227,14 @@ function renderMapSVG() {
       const isSel = s.id === state.selectedId;
       const st = sampleStat(s.i);
       const matchesTarget =
-        state.mode === "allele"
+        state.viewMode === "pgs" || state.mode === "allele"
           ? true
           : st && st[0] > 0;
       const r = (isSel ? 6.2 : isConc ? 3.55 : 2.95) * invS;
       const opacity = isSel ? 1 : matchesTarget ? (isConc ? 0.94 : 0.78) : 0.28;
+      const dotFill = state.viewMode === "pgs" && trActive
+        ? pgsDotColor(pgsVal(trActive, s.i), trActive)
+        : (state.gtColorMap[gt] || "#666");
 
       if (isSel) {
         el("circle", { class: "focus-halo", cx: bx.toFixed(1), cy: by.toFixed(1), r: (r + 3.4 * invS).toFixed(2), "stroke-width": (2 * invS).toFixed(2) }, dotG);
@@ -1054,7 +1244,7 @@ function renderMapSVG() {
         cx: bx.toFixed(1),
         cy: by.toFixed(1),
         r: r.toFixed(2),
-        fill: state.gtColorMap[gt] || "#666",
+        fill: dotFill,
         "fill-opacity": opacity,
         stroke: isConc ? "#151c24" : "rgba(255,255,255,0.92)",
         "stroke-width": (isConc ? 1.1 : 0.7) * invS,
@@ -1097,7 +1287,12 @@ function renderMapSVG() {
       for (const [key, [lat, lon]] of Object.entries(coordsMap)) {
         const b = rAgg.get(key);
         const title = isNuts ? key : `TR-${key} · ${KARS_SHORT[key]}`;
-        const valText = b && b.n > 0 ? `${fmtPct(b.k / b.denom, 1)} (n=${b.n})` : "n=0";
+        const valText =
+          b && b.n > 0
+            ? state.viewMode === "pgs"
+              ? `${fmtSD(b.k / b.n, 2)} (n=${b.n})`
+              : `${fmtPct(b.k / b.denom, 1)} (n=${b.n})`
+            : "n=0";
         const [rx, ry] = PROJ.raw(lon, lat);
         const bx = rx * state.view.baseScale + state.view.baseTx;
         const by = ry * state.view.baseScale + state.view.baseTy;
@@ -1105,7 +1300,7 @@ function renderMapSVG() {
           class: "region-badge",
           transform: `translate(${bx.toFixed(1)},${by.toFixed(1)}) scale(${invS.toFixed(4)})`,
         }, lblG);
-        const bw = Math.max(82, title.length * 6.0 + 16);
+        const bw = Math.max(88, Math.max(title.length, valText.length) * 5.9 + 16);
         el("rect", { x: (-bw / 2).toFixed(1), y: -15, width: bw.toFixed(1), height: 30 }, g);
         const t1 = el("text", { class: "rb-name", x: 0, y: -3 }, g);
         t1.textContent = title;
@@ -1116,7 +1311,10 @@ function renderMapSVG() {
   }
 
   // Banner copy
-  $("banner-metric").textContent = `${state.snp.rsid} · ${metricLabel()}`;
+  $("banner-metric").textContent =
+    state.viewMode === "pgs"
+      ? metricLabel()
+      : `${state.snp.rsid} · ${metricLabel()}`;
   const layerDesc =
     state.layer === "surface"
       ? `Gaussian kernel (σ = ${state.sigmaKm} km)`
@@ -1162,6 +1360,23 @@ function showAreaTooltip(ev, prop, agg) {
   let body = `<div class="tt-head"><span class="tt-title">${esc(title)}</span></div><div class="tt-sub">${esc(sub)}</div>`;
   if (!b || b.n === 0) {
     body += `<div class="tt-row"><span>Samples</span><strong>0</strong></div>`;
+  } else if (state.viewMode === "pgs") {
+    const tr = activePgsTrait();
+    const [mean, lo, hi, sd] = bucketMeanCI(b);
+    const meanZ = state.pgsScale === "shrunk" ? mean / tr.r : mean;
+    const shr = tr.r * meanZ;
+    const areaProbs = tr.probs && b.samples ? meanTraitProbs(tr, b.samples) : null;
+    const probRow = areaProbs
+      ? `<div class="tt-div"></div><div class="tt-sub" style="margin:0">${esc(tr.probs.kind)}: ${areaProbs
+          .map((p, i) => `${tr.probs.labels[i]} ${Math.round(p * 100)}%`)
+          .join(" · ")}</div>`
+      : "";
+    body += `
+      <div class="tt-row"><span>${esc(tr.name)} (${state.pgsScale === "shrunk" ? "shrunk" : "Z"})</span><strong>${fmtSD(mean, 2)}</strong></div>
+      <div class="tt-row"><span>95% CI of mean</span><strong>${fmtSD(lo, 2)} to ${fmtSD(hi, 2)}</strong></div>
+      <div class="tt-row"><span>Within-area SD</span><strong>${sd.toFixed(2)} SD (n = ${b.n})</strong></div>
+      <div class="tt-row"><span>Shrunk expected (r·z)</span><strong>${fmtSD(shr, 2)} (${ordinalPct(normCDF(shr))})</strong></div>
+      ${probRow}`;
   } else {
     const [p, lo, hi] = wilsonCI(b.k, b.denom);
     const unit = state.mode === "allele" ? "alleles" : "samples";
@@ -1187,17 +1402,44 @@ function showAreaTooltip(ev, prop, agg) {
 
 function showSampleTooltip(ev, s) {
   const tt = $("tooltip");
-  const gt = state.gtStrings[s.i];
-  const color = state.gtColorMap[gt] || "#555";
   const isConc = KARS_ORDER.includes(s.creg);
   const regText = isConc ? `${s.pid} (conclusive TR-${s.creg})` : `${s.pid ? s.pid + " · " : ""}inferred TR-${s.reg}`;
   const o0 = s.oracles[0];
+  let pillHtml = "";
+  let extraPgs = "";
+  if (state.viewMode === "pgs") {
+    const tr = activePgsTrait();
+    const z = pgsRawZ(tr, s.i);
+    const v = pgsVal(tr, s.i);
+    const shr = tr.r * z;
+    const pLo = ordinalPct(normCDF(shr - tr.half_iqr_sd));
+    const pHi = ordinalPct(normCDF(shr + tr.half_iqr_sd));
+    const textCol = Math.abs(z) < 0.85 ? "#192129" : "#fff";
+    pillHtml = `<span class="tt-pill" style="background:${pgsDotColor(v, tr)};color:${textCol}">${fmtSD(v, 2)}</span>`;
+    const sampleProbs = tr.probs ? tr.probs.values[s.i] : null;
+    const probLine = sampleProbs
+      ? `<div class="tt-row"><span>${esc(tr.short)} probs</span><strong>${sampleProbs
+          .map((p, i) => ({ pct: Math.round(p * 100), lbl: tr.probs.labels[i] }))
+          .filter((x) => x.pct > 0)
+          .map((x) => `${x.lbl} ${x.pct}%`)
+          .join(" · ")}</strong></div>`
+      : "";
+    extraPgs = `
+      <div class="tt-row"><span>${esc(tr.short)} Z / Shrunk</span><strong>${fmtSD(z, 2)} / ${fmtSD(shr, 2)} (${ordinalPct(normCDF(shr))})</strong></div>
+      <div class="tt-row"><span>50% expected range</span><strong>${pLo}–${pHi}</strong></div>
+      ${probLine}`;
+  } else {
+    const gt = state.gtStrings[s.i];
+    const color = state.gtColorMap[gt] || "#555";
+    pillHtml = `<span class="tt-pill" style="background:${color}">${fmtGt(gt)}</span>`;
+  }
   tt.innerHTML = `
     <div class="tt-head">
       <span class="tt-title">${esc(s.id)}</span>
-      <span class="tt-pill" style="background:${color}">${fmtGt(gt)}</span>
+      ${pillHtml}
     </div>
     <div class="tt-sub">${esc(s.grp)} · ${esc(regText)}</div>
+    ${extraPgs}
     <div class="tt-row"><span>Province</span><strong>${esc(s.prov_name)} (${s.conf})</strong></div>
     ${s.sex ? `<div class="tt-row"><span>Sex / mtDNA</span><strong>${esc(s.sex)}${s.mt ? " · " + esc(s.mt) : ""}</strong></div>` : ""}
     ${s.ydna ? `<div class="tt-row"><span>Y-DNA</span><strong>${esc(s.yfull || s.ydna)}</strong></div>` : ""}
@@ -1216,18 +1458,34 @@ function hideTooltip() {
 
 function renderLegend() {
   $("legend-title").textContent = metricLabel();
-  $("legend-range-tag").textContent = state.autoScale ? "auto" : "0–100%";
-  const stops = PALETTES[state.paletteKey].stops
+  const isPgs = state.viewMode === "pgs";
+  $("legend-range-tag").textContent = state.autoScale ? "auto" : (isPgs ? "fixed" : "0–100%");
+  const stops = activePalette().stops
     .map(([t, [r, g, b]]) => `rgb(${r},${g},${b}) ${(t * 100).toFixed(0)}%`)
     .join(", ");
   $("legend-bar").style.background = `linear-gradient(90deg, ${stops})`;
-  $("tick-min").textContent = fmtPct(state.scaleMin, 0);
-  $("tick-mid").textContent = fmtPct((state.scaleMin + state.scaleMax) / 2, 0);
-  $("tick-max").textContent = fmtPct(state.scaleMax, 0);
+  if (isPgs) {
+    $("tick-min").textContent = fmtSD(state.scaleMin, 2);
+    $("tick-mid").textContent = "0.00 SD";
+    $("tick-max").textContent = fmtSD(state.scaleMax, 2);
+  } else {
+    $("tick-min").textContent = fmtPct(state.scaleMin, 0);
+    $("tick-mid").textContent = fmtPct((state.scaleMin + state.scaleMax) / 2, 0);
+    $("tick-max").textContent = fmtPct(state.scaleMax, 0);
+  }
 
   const dl = $("dot-legend");
   if (!state.showDots) {
     dl.classList.add("hidden");
+  } else if (isPgs) {
+    dl.classList.remove("hidden");
+    const tr = activePgsTrait();
+    const marks = state.pgsScale === "shrunk"
+      ? [[-1.5 * tr.r, "Lower"], [0, "Mean"], [1.5 * tr.r, "Higher"]]
+      : [[-1.8, "−2 SD"], [0, "0 SD"], [1.8, "+2 SD"]];
+    dl.innerHTML = marks
+      .map(([v, lbl]) => `<span class="dot-legend-item"><i class="gt-swatch" style="background:${pgsDotColor(v, tr)}"></i>${lbl}</span>`)
+      .join("");
   } else {
     dl.classList.remove("hidden");
     const keys = Object.keys(state.snp.gt_counts).sort();
@@ -1235,6 +1493,126 @@ function renderLegend() {
       .map((g) => `<span class="dot-legend-item"><i class="gt-swatch" style="background:${state.gtColorMap[g]}"></i>${fmtGt(g)}</span>`)
       .join("");
   }
+}
+
+function renderPgsCardHtml(tr, zRawVal, opts = {}) {
+  const shr = tr.r * zRawVal;
+  const pct = ordinalPct(normCDF(shr));
+  const loPct = ordinalPct(normCDF(shr - tr.half_iqr_sd));
+  const hiPct = ordinalPct(normCDF(shr + tr.half_iqr_sd));
+  const toPos = (x) => Math.max(2, Math.min(98, ((x + 1.8) / 3.6) * 100));
+  const dotX = toPos(shr);
+  const rLo = toPos(shr - tr.half_iqr_sd);
+  const rHi = toPos(shr + tr.half_iqr_sd);
+  const col = shr >= 0.04 ? "#b83625" : shr <= -0.04 ? "#276296" : "#6c737c";
+  const active = opts.active ? " active" : "";
+  const probHtml = opts.probs ? renderProbBarHtml(tr, opts.probs) : "";
+  return `
+    <div class="pgs-card${active}" data-pgs-card="${tr.key}">
+      <div class="pgs-card-head">
+        <span class="pgs-card-title">${esc(tr.name)}</span>
+        <span class="pgs-card-score" style="color:${col}">${fmtSD(shr, 2)} (${pct})</span>
+      </div>
+      <div class="pgs-card-tags">
+        <span class="pgs-pill pgs-pill-cat">${esc(tr.category)}</span>
+        <span class="pgs-pill">EUR R² ~${Math.round(tr.eur_r2 * 100)}%</span>
+        <span class="pgs-pill">50% range: ${loPct}–${hiPct}</span>
+        ${opts.showAncR2 ? `<span class="pgs-pill">G25 R² ${(tr.ancestry_r2 * 100).toFixed(1)}%</span>` : ""}
+      </div>
+      <div class="pgs-slider-track">
+        <div class="pgs-slider-mid"></div>
+        <div class="pgs-slider-range" style="left:${rLo.toFixed(1)}%;width:${Math.max(2, rHi - rLo).toFixed(1)}%;background:${col}"></div>
+        <div class="pgs-slider-dot" style="left:${dotX.toFixed(1)}%;background:${col}"></div>
+      </div>
+      ${probHtml}
+      <div class="pgs-card-meta">
+        ${state.pgsAdj ? "G25-adj" : "Raw"} PGS <strong>${fmtSD(zRawVal, 2)}</strong> (r=${tr.r.toFixed(2)}) · ${tr.matched_snps.toLocaleString()} SNPs · ${esc(tr.source)}
+      </div>
+    </div>`;
+}
+
+function renderGroupedPgsCardsHtml(traits, zFn, optsFn) {
+  if (traits.length === state.pgsData.traits.length) {
+    return PGS_CAT_ORDER.map((cat) => {
+      const grp = traits.filter((t) => t.category === cat);
+      if (!grp.length) return "";
+      return `<div class="pgs-card-group-hdr">${esc(cat)} (${grp.length})</div>` +
+        grp.map((t) => renderPgsCardHtml(t, zFn(t), optsFn(t))).join("");
+    }).join("");
+  }
+  return traits.map((t) => renderPgsCardHtml(t, zFn(t), optsFn(t))).join("");
+}
+
+function renderPgsControlsAndKPIs() {
+  const tr = activePgsTrait();
+  if (!tr) return;
+  $("pgs-title").textContent = tr.name;
+  $("pgs-r2-pill").textContent = `EUR R² ~${Math.round(tr.eur_r2 * 100)}%`;
+  $("pgs-cat-pill").textContent = tr.category;
+  $("pgs-source").textContent = tr.source;
+
+  const heroProbs = $("pgs-hero-probs");
+  if (tr.probs && state.filtered.length > 0) {
+    const mp = meanTraitProbs(tr, state.filtered);
+    heroProbs.innerHTML = renderProbBarHtml(tr, mp);
+    heroProbs.classList.remove("hidden");
+  } else {
+    heroProbs.innerHTML = "";
+    heroProbs.classList.add("hidden");
+  }
+
+  let sum = 0;
+  for (const s of state.filtered) sum += pgsVal(tr, s.i);
+  const mean = state.filtered.length ? sum / state.filtered.length : 0;
+  $("pgs-kpi-n").textContent = `${state.filtered.length} / ${state.meta.n_samples}`;
+  $("pgs-kpi-mean").textContent = state.filtered.length ? fmtSD(mean, 2) : "—";
+  $("pgs-kpi-anc").textContent = `${(tr.ancestry_r2 * 100).toFixed(1)}%`;
+  $("pgs-kpi-snps").textContent = fmtSnpCount(tr.matched_snps);
+
+  const vis = visiblePgsTraits(state.pgsCategory);
+  $("pgs-list-heading").textContent =
+    state.pgsCategory === "all"
+      ? `All Traits (${vis.length})`
+      : `${state.pgsCategory} (${vis.length})`;
+
+  const renderBtn = (t) => {
+    let ssum = 0;
+    for (const s of state.filtered) ssum += pgsVal(t, s.i);
+    const m = state.filtered.length ? ssum / state.filtered.length : 0;
+    const col = m >= 0.03 ? "#a63a24" : m <= -0.03 ? "#245a8a" : "var(--ink-soft)";
+    return `
+      <button type="button" class="pgs-trait-btn${t.key === tr.key ? " active" : ""}" data-pgs-key="${t.key}">
+        <span class="pgs-t-left">
+          <span class="pgs-t-name">${esc(t.name)}</span>
+          <span class="pgs-t-sub">EUR R² ~${Math.round(t.eur_r2 * 100)}% · G25 R² ${(t.ancestry_r2 * 100).toFixed(1)}%</span>
+        </span>
+        <span class="pgs-t-val" style="color:${col}">${fmtSD(m, 2)}</span>
+      </button>`;
+  };
+
+  const list = $("pgs-trait-list");
+  if (state.pgsCategory === "all") {
+    list.innerHTML = PGS_CAT_ORDER.map((cat) => {
+      const grp = vis.filter((t) => t.category === cat);
+      if (!grp.length) return "";
+      return `<div class="pgs-list-group-hdr">${esc(cat)} (${grp.length})</div>` + grp.map(renderBtn).join("");
+    }).join("");
+  } else {
+    list.innerHTML = vis.map(renderBtn).join("");
+  }
+  list.querySelectorAll(".pgs-trait-btn").forEach((b) => {
+    b.addEventListener("click", () => selectPgsTrait(b.dataset.pgsKey));
+  });
+  document.querySelectorAll("#pgs-strip .cat-tab").forEach((ch) => {
+    const on = ch.dataset.pgsCat === state.pgsCategory;
+    ch.classList.toggle("active", on);
+    ch.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("#pgs-cat-pills .pgs-cat-pill-btn").forEach((ch) => {
+    const on = ch.dataset.pgsCat === state.pgsCategory;
+    ch.classList.toggle("active", on);
+    ch.setAttribute("aria-selected", on ? "true" : "false");
+  });
 }
 
 function renderTargetsAndKPIs() {
@@ -1330,22 +1708,50 @@ function renderTargetsAndKPIs() {
     });
   });
 
-  // Update active state on preset chips
-  document.querySelectorAll(".preset-chip").forEach((ch) => {
+  // Update active state on SNP preset chips
+  document.querySelectorAll("#preset-strip .preset-chip").forEach((ch) => {
     ch.classList.toggle("active", ch.dataset.rsid.toLowerCase() === snp.rsid.toLowerCase());
   });
 }
 
 function renderSummaryCharts() {
+  const isPgs = state.viewMode === "pgs";
+  const maxAbs = isPgs ? Math.max(0.25, Math.abs(state.scaleMax) * 1.45) : 1;
+  const toDivPct = (x) => Math.max(0, Math.min(100, ((x + maxAbs) / (2 * maxAbs)) * 100));
+
+  const ciHint = document.querySelector("#tab-summary .section-head .hint");
+  if (ciHint) ciHint.textContent = isPgs ? "Mean ± 95% CI" : "Wilson 95% CI";
+
   // 1. Kars 6 macro-regions
   const rAgg = aggregateBy(state.filtered, (s) => s.reg);
   const regEl = $("chart-regions");
   regEl.innerHTML = KARS_ORDER.map((r) => {
     const b = rAgg.get(r);
     const n = b ? b.n : 0;
+    const active = state.regions.has(r) ? " active" : "";
+    if (isPgs) {
+      const [mean, lo, hi] = bucketMeanCI(b);
+      const col = n ? valueToColor(mean) : "#ccc6ba";
+      const xm = toDivPct(mean);
+      const fLeft = Math.min(50, xm);
+      const fWidth = Math.max(1, Math.abs(xm - 50));
+      const cLo = toDivPct(lo);
+      const cHi = toDivPct(hi);
+      return `
+        <div class="bar-row${active}" data-reg="${r}" title="Click to toggle TR-${r} filter">
+          <div class="bar-meta">
+            <span class="bar-label"><span class="code">TR-${r}</span>${KARS_SHORT[r]}</span>
+            <span class="bar-val">${n ? fmtSD(mean, 2) : "—"} · n=${n}</span>
+          </div>
+          <div class="bar-track diverging">
+            <div class="bar-zero-line"></div>
+            ${n ? `<div class="bar-div-fill" style="left:${fLeft.toFixed(1)}%;width:${fWidth.toFixed(1)}%;background:${col}"></div>` : ""}
+            ${n > 1 ? `<div class="bar-ci" style="left:${cLo.toFixed(1)}%;width:${Math.max(1, cHi - cLo).toFixed(1)}%"></div>` : ""}
+          </div>
+        </div>`;
+    }
     const [p, lo, hi] = b ? wilsonCI(b.k, b.denom) : [0, 0, 0];
     const col = n ? valueToColor(p) : "#ccc6ba";
-    const active = state.regions.has(r) ? " active" : "";
     return `
       <div class="bar-row${active}" data-reg="${r}" title="Click to toggle TR-${r} filter">
         <div class="bar-meta">
@@ -1401,27 +1807,50 @@ function renderSummaryCharts() {
     .map((g) => {
       const b = gAgg.get(g.key);
       if (!b || b.n === 0) return null;
+      if (isPgs) {
+        const [mean, lo, hi] = bucketMeanCI(b);
+        return { key: g.key, label: g.label, n: b.n, val: mean, lo, hi };
+      }
       const [p, lo, hi] = wilsonCI(b.k, b.denom);
-      return { key: g.key, label: g.label, n: b.n, p, lo, hi };
+      return { key: g.key, label: g.label, n: b.n, val: p, lo, hi };
     })
     .filter(Boolean);
-  rows.sort(state.groupSortByFreq ? (a, b) => b.p - a.p || b.n - a.n : (a, b) => b.n - a.n);
-  $("btn-sort-groups").textContent = state.groupSortByFreq ? "Sort by n" : "Sort by freq";
+  rows.sort(state.groupSortByFreq ? (a, b) => b.val - a.val || b.n - a.n : (a, b) => b.n - a.n);
+  $("btn-sort-groups").textContent = state.groupSortByFreq ? "Sort by n" : (isPgs ? "Sort by SD" : "Sort by freq");
   const grpEl = $("chart-groups");
   grpEl.innerHTML = rows
-    .map(
-      (r) => `
-      <div class="bar-row${state.group === r.key ? " active" : ""}" data-gkey="${r.key}" title="Click to filter to ${esc(r.label)}">
-        <div class="bar-meta">
-          <span class="bar-label">${esc(r.label)}</span>
-          <span class="bar-val">${fmtPct(r.p, 1)} · ${r.n}</span>
-        </div>
-        <div class="bar-track">
-          <div class="bar-fill" style="width:${(r.p * 100).toFixed(1)}%;background:${valueToColor(r.p)}"></div>
-          <div class="bar-ci" style="left:${(r.lo * 100).toFixed(1)}%;width:${((r.hi - r.lo) * 100).toFixed(1)}%"></div>
-        </div>
-      </div>`
-    )
+    .map((r) => {
+      if (isPgs) {
+        const xm = toDivPct(r.val);
+        const fLeft = Math.min(50, xm);
+        const fWidth = Math.max(1, Math.abs(xm - 50));
+        const cLo = toDivPct(r.lo);
+        const cHi = toDivPct(r.hi);
+        return `
+          <div class="bar-row${state.group === r.key ? " active" : ""}" data-gkey="${r.key}" title="Click to filter to ${esc(r.label)}">
+            <div class="bar-meta">
+              <span class="bar-label">${esc(r.label)}</span>
+              <span class="bar-val">${fmtSD(r.val, 2)} · ${r.n}</span>
+            </div>
+            <div class="bar-track diverging">
+              <div class="bar-zero-line"></div>
+              <div class="bar-div-fill" style="left:${fLeft.toFixed(1)}%;width:${fWidth.toFixed(1)}%;background:${valueToColor(r.val)}"></div>
+              ${r.n > 1 ? `<div class="bar-ci" style="left:${cLo.toFixed(1)}%;width:${Math.max(1, cHi - cLo).toFixed(1)}%"></div>` : ""}
+            </div>
+          </div>`;
+      }
+      return `
+        <div class="bar-row${state.group === r.key ? " active" : ""}" data-gkey="${r.key}" title="Click to filter to ${esc(r.label)}">
+          <div class="bar-meta">
+            <span class="bar-label">${esc(r.label)}</span>
+            <span class="bar-val">${fmtPct(r.val, 1)} · ${r.n}</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${(r.val * 100).toFixed(1)}%;background:${valueToColor(r.val)}"></div>
+            <div class="bar-ci" style="left:${(r.lo * 100).toFixed(1)}%;width:${((r.hi - r.lo) * 100).toFixed(1)}%"></div>
+          </div>
+        </div>`;
+    })
     .join("");
   grpEl.querySelectorAll(".bar-row").forEach((row) => {
     row.addEventListener("click", () => {
@@ -1431,35 +1860,65 @@ function renderSummaryCharts() {
     });
   });
 
-  // 4. Observed vs Expected HWE (on filtered cohort for biallelic SNPs)
+  // 4. Categorized PGS overview cards (in PGS mode) OR HWE table (in SNP mode)
   const hweSec = $("hwe-section");
-  const alleles = [...state.snp.alleles].sort();
-  if (alleles.length === 2 && state.filtered.length > 0) {
-    hweSec.classList.remove("hidden");
-    const [a1, a2] = alleles;
-    const gc = { [a1 + a1]: 0, [a1 + a2]: 0, [a2 + a2]: 0 };
-    let n = 0;
-    for (const s of state.filtered) {
-      const g = state.gtStrings[s.i];
-      if (g in gc) { gc[g]++; n++; }
-    }
-    const p1 = n ? (2 * gc[a1 + a1] + gc[a1 + a2]) / (2 * n) : 0;
-    const p2 = 1 - p1;
-    const exp = { [a1 + a1]: n * p1 * p1, [a1 + a2]: n * 2 * p1 * p2, [a2 + a2]: n * p2 * p2 };
-    $("hwe-badge").textContent = `Full cohort exact p = ${fmtP(state.snp.hwe_p)}`;
-    $("hwe-table").innerHTML =
-      `<span class="hwe-hdr">Genotype</span><span class="hwe-hdr">Obs</span><span class="hwe-hdr">Exp</span><span class="hwe-hdr">Obs %</span>` +
-      [a1 + a1, a1 + a2, a2 + a2]
-        .map(
-          (g) => `
-          <span><i class="gt-swatch" style="display:inline-block;margin-right:5px;background:${state.gtColorMap[g]}"></i><strong style="font-family:var(--font-mono)">${fmtGt(g)}</strong></span>
-          <span>${gc[g]}</span>
-          <span style="color:var(--muted)">${exp[g].toFixed(1)}</span>
-          <span>${n ? fmtPct(gc[g] / n, 1) : "—"}</span>`
-        )
-        .join("");
-  } else {
+  const pgsOv = $("pgs-overview-section");
+  if (isPgs && state.pgsData) {
     hweSec.classList.add("hidden");
+    pgsOv.classList.remove("hidden");
+    const vis = visiblePgsTraits(state.pgsCategory);
+    $("pgs-overview-heading").textContent =
+      state.pgsCategory === "all"
+        ? `Active Cohort · All ${vis.length} Traits`
+        : `Active Cohort · ${state.pgsCategory} (${vis.length})`;
+    $("pgs-overview-tag").textContent = `n=${state.filtered.length} · ${state.pgsAdj ? "G25-adj" : "raw"}`;
+    const box = $("pgs-overview-cards");
+    box.innerHTML = renderGroupedPgsCardsHtml(
+      vis,
+      (tr) => {
+        let sumZ = 0;
+        for (const s of state.filtered) sumZ += pgsRawZ(tr, s.i);
+        return state.filtered.length ? sumZ / state.filtered.length : 0;
+      },
+      (tr) => ({
+        active: tr.key === state.pgsKey,
+        showAncR2: true,
+        probs: tr.probs ? meanTraitProbs(tr, state.filtered) : null,
+      })
+    );
+    box.querySelectorAll("[data-pgs-card]").forEach((card) => {
+      card.addEventListener("click", () => selectPgsTrait(card.dataset.pgsCard));
+    });
+  } else {
+    pgsOv.classList.add("hidden");
+    const alleles = [...state.snp.alleles].sort();
+    if (alleles.length === 2 && state.filtered.length > 0) {
+      hweSec.classList.remove("hidden");
+      const [a1, a2] = alleles;
+      const gc = { [a1 + a1]: 0, [a1 + a2]: 0, [a2 + a2]: 0 };
+      let n = 0;
+      for (const s of state.filtered) {
+        const g = state.gtStrings[s.i];
+        if (g in gc) { gc[g]++; n++; }
+      }
+      const p1 = n ? (2 * gc[a1 + a1] + gc[a1 + a2]) / (2 * n) : 0;
+      const p2 = 1 - p1;
+      const exp = { [a1 + a1]: n * p1 * p1, [a1 + a2]: n * 2 * p1 * p2, [a2 + a2]: n * p2 * p2 };
+      $("hwe-badge").textContent = `Full cohort exact p = ${fmtP(state.snp.hwe_p)}`;
+      $("hwe-table").innerHTML =
+        `<span class="hwe-hdr">Genotype</span><span class="hwe-hdr">Obs</span><span class="hwe-hdr">Exp</span><span class="hwe-hdr">Obs %</span>` +
+        [a1 + a1, a1 + a2, a2 + a2]
+          .map(
+            (g) => `
+            <span><i class="gt-swatch" style="display:inline-block;margin-right:5px;background:${state.gtColorMap[g]}"></i><strong style="font-family:var(--font-mono)">${fmtGt(g)}</strong></span>
+            <span>${gc[g]}</span>
+            <span style="color:var(--muted)">${exp[g].toFixed(1)}</span>
+            <span>${n ? fmtPct(gc[g] / n, 1) : "—"}</span>`
+          )
+          .join("");
+    } else {
+      hweSec.classList.add("hidden");
+    }
   }
 }
 
@@ -1475,11 +1934,51 @@ function selectSample(id, switchTab = false) {
 function renderSampleDetail(s) {
   const el = $("sample-detail");
   if (!s) {
-    el.innerHTML = `<div class="empty-state">Click any sample dot on the map or pick a row in the Table tab to inspect its Moriopoulos G25 distances, 2-way oracles, haplogroups, and Dodecad-K12b breakdown.</div>`;
+    el.innerHTML = `<div class="empty-state">Click any sample dot on the map or pick a row in the Table tab to inspect its polygenic profile, Moriopoulos G25 distances, 2-way oracles, haplogroups, and Dodecad-K12b breakdown.</div>`;
     return;
   }
   const gt = state.gtStrings[s.i];
   const color = state.gtColorMap[gt] || "#555";
+  const trActive = state.viewMode === "pgs" ? activePgsTrait() : null;
+  const headBadge =
+    state.viewMode === "pgs" && trActive
+      ? (() => {
+          const z0 = pgsRawZ(trActive, s.i);
+          const v0 = pgsVal(trActive, s.i);
+          const tc = Math.abs(z0) < 0.85 ? "#192129" : "#fff";
+          return `<span class="sd-gt-badge" style="background:${pgsDotColor(v0, trActive)};color:${tc};border:1px solid rgba(25,33,41,0.14);font-size:12px" title="${esc(trActive.name)}">${fmtSD(v0, 2)}</span>`;
+        })()
+      : `<span class="sd-gt-badge" style="background:${color}" title="${state.snp ? state.snp.rsid : ""} genotype">${fmtGt(gt || "--")}</span>`;
+  const pgsProfileHtml = state.pgsData
+    ? (() => {
+        const sampleCat = state.pgsSampleCat || "all";
+        const sTraits = visiblePgsTraits(sampleCat);
+        const catBtns = [
+          { key: "all", label: `All (${state.pgsData.traits.length})` },
+          ...PGS_CAT_ORDER.map((c) => ({
+            key: c,
+            label: `${PGS_CAT_SHORT[c]} (${state.pgsData.traits.filter((t) => t.category === c).length})`,
+          })),
+        ]
+          .map(
+            (b) =>
+              `<button type="button" class="pgs-cat-pill-btn${sampleCat === b.key ? " active" : ""}" data-sample-cat="${esc(b.key)}">${esc(b.label)}</button>`
+          )
+          .join("");
+        return `<div class="sd-block">
+          <h4>Polygenic Profile (${state.pgsAdj ? "G25-Adjusted" : "Raw Within-Cohort"})</h4>
+          <div class="pgs-sample-cat-bar">${catBtns}</div>
+          <div class="pgs-cards-stack">${renderGroupedPgsCardsHtml(
+            sTraits,
+            (t) => pgsRawZ(t, s.i),
+            (t) => ({
+              active: state.viewMode === "pgs" && t.key === state.pgsKey,
+              probs: t.probs ? t.probs.values[s.i] : null,
+            })
+          )}</div>
+        </div>`;
+      })()
+    : "";
   const isConc = KARS_ORDER.includes(s.creg);
   const confLabel = s.conf === "high" ? "High confidence" : s.conf === "medium" ? "Medium confidence" : "Low / Mixed / Anchor";
   const dodeNames = state.meta.dodecad_components;
@@ -1502,7 +2001,7 @@ function renderSampleDetail(s) {
         <h3 class="sd-id">${esc(s.id)}</h3>
         <div class="sd-sub">${esc(s.lab || "—")}${s.pid ? " · " + esc(s.pid) : ""}${s.ged ? " · " + esc(s.ged) : ""}</div>
       </div>
-      <span class="sd-gt-badge" style="background:${color}" title="${state.snp.rsid} genotype">${fmtGt(gt)}</span>
+      ${headBadge}
     </div>
     <div class="badge-row">
       <span class="tag">${esc(s.grp)}</span>
@@ -1520,6 +2019,8 @@ function renderSampleDetail(s) {
       <div class="kv"><span>YFull Terminal</span><strong>${esc(s.yfull || "—")}</strong></div>
     </div>
     <p class="method-note">Placement: ${esc(s.method)}</p>
+
+    ${pgsProfileHtml}
 
     <div class="sd-block">
       <h4>Closest Moriopoulos 2026 G25 Distances</h4>
@@ -1560,9 +2061,28 @@ function renderSampleDetail(s) {
     }
     setTimeout(() => { btn.textContent = "Copy Scaled G25 Coordinate"; }, 1800);
   });
+  el.querySelectorAll("[data-sample-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.pgsSampleCat = btn.dataset.sampleCat;
+      renderSampleDetail(s);
+    });
+  });
+  el.querySelectorAll("[data-pgs-card]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const tr = state.pgsMap.get(card.dataset.pgsCard);
+      if (tr && state.pgsCategory !== "all" && tr.category !== state.pgsCategory) {
+        state.pgsCategory = tr.category;
+      }
+      state.pgsKey = card.dataset.pgsCard;
+      setViewMode("pgs");
+    });
+  });
 }
 
 function renderTable() {
+  const isPgs = state.viewMode === "pgs";
+  const trActive = isPgs ? activePgsTrait() : null;
+  if ($("th-gt")) $("th-gt").textContent = isPgs && trActive ? trActive.short : "GT";
   const q = $("table-filter").value.trim().toLowerCase();
   const sortKey = $("table-sort").value;
   let rows = state.filtered;
@@ -1578,7 +2098,10 @@ function renderTable() {
     );
   }
   rows = [...rows].sort((a, b) => {
-    if (sortKey === "gt") return state.gtStrings[a.i].localeCompare(state.gtStrings[b.i]);
+    if (sortKey === "gt") {
+      if (isPgs && trActive) return pgsVal(trActive, b.i) - pgsVal(trActive, a.i);
+      return state.gtStrings[a.i].localeCompare(state.gtStrings[b.i]);
+    }
     if (sortKey === "reg") return a.reg.localeCompare(b.reg) || a.prov_name.localeCompare(b.prov_name);
     if (sortKey === "prov") return a.prov_name.localeCompare(b.prov_name);
     if (sortKey === "dist") return a.d1[2] - b.d1[2];
@@ -1589,11 +2112,19 @@ function renderTable() {
   const tb = $("sample-tbody");
   tb.innerHTML = rows
     .map((s) => {
-      const gt = state.gtStrings[s.i];
       const sel = s.id === state.selectedId ? " class=\"selected\"" : "";
+      let valCell = "";
+      if (isPgs && trActive) {
+        const v = pgsVal(trActive, s.i);
+        const c = v >= 0.05 ? "#a63a24" : v <= -0.05 ? "#245a8a" : "var(--ink-soft)";
+        valCell = `<td class="gt-cell" style="color:${c}">${v >= 0 ? "+" : ""}${v.toFixed(2)}</td>`;
+      } else {
+        const gt = state.gtStrings[s.i];
+        valCell = `<td class="gt-cell" style="color:${state.gtColorMap[gt]}">${fmtGt(gt)}</td>`;
+      }
       return `<tr${sel} data-sid="${s.id}">
         <td style="font-family:var(--font-mono)" title="${esc(s.id)}">${esc(s.id.replace("LP6008", "LP…"))}</td>
-        <td class="gt-cell" style="color:${state.gtColorMap[gt]}">${fmtGt(gt)}</td>
+        ${valCell}
         <td>${KARS_ORDER.includes(s.creg) ? `<strong>${s.reg}</strong>` : s.reg}</td>
         <td title="${esc(s.prov_name)}">${esc(s.prov_name)}</td>
         <td title="${esc(s.d1[0])} (${s.d1[2].toFixed(4)})">${esc(s.d1[0])}</td>
@@ -1625,10 +2156,76 @@ function activateTab(name) {
   });
 }
 
+function setViewMode(mode) {
+  if (mode === "pgs" && !state.pgsData) return;
+  state.viewMode = mode;
+  const isPgs = mode === "pgs";
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    const on = b.dataset.view === mode;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  $("snp-search-wrap").classList.toggle("hidden", isPgs);
+  $("preset-strip").classList.toggle("hidden", isPgs);
+  $("pgs-strip").classList.toggle("hidden", !isPgs);
+  $("snp-hero-section").classList.toggle("hidden", isPgs);
+  $("snp-metric-section").classList.toggle("hidden", isPgs);
+  $("pgs-hero-section").classList.toggle("hidden", !isPgs);
+  $("pgs-control-section").classList.toggle("hidden", !isPgs);
+  $("btn-palette").textContent = activePalette().name;
+  $("btn-scale-mode").textContent = state.autoScale ? "Auto scale" : (isPgs ? "Fixed SD" : "0–100%");
+  const url = new URL(window.location.href);
+  if (isPgs) {
+    url.searchParams.set("view", "pgs");
+    url.searchParams.set("pgs", state.pgsKey);
+  } else {
+    url.searchParams.delete("view");
+    url.searchParams.delete("pgs");
+  }
+  window.history.replaceState(null, "", url.toString());
+  updateAll();
+}
+
+function selectPgsCategory(cat) {
+  if (!state.pgsData) return;
+  state.pgsCategory = cat || "all";
+  state.pgsSampleCat = state.pgsCategory;
+  const vis = visiblePgsTraits(state.pgsCategory);
+  if (vis.length && !vis.some((t) => t.key === state.pgsKey)) {
+    state.pgsKey = vis[0].key;
+  }
+  const url = new URL(window.location.href);
+  if (state.viewMode === "pgs") {
+    url.searchParams.set("pgs", state.pgsKey);
+    if (state.pgsCategory === "all") url.searchParams.delete("cat");
+    else url.searchParams.set("cat", state.pgsCategory);
+    window.history.replaceState(null, "", url.toString());
+  }
+  updateAll();
+}
+
+function selectPgsTrait(key) {
+  const tr = state.pgsMap.get(key);
+  if (!tr) return;
+  state.pgsKey = key;
+  if (state.pgsCategory !== "all" && tr.category !== state.pgsCategory) {
+    state.pgsCategory = tr.category;
+    state.pgsSampleCat = tr.category;
+  }
+  const url = new URL(window.location.href);
+  if (state.viewMode === "pgs") {
+    url.searchParams.set("pgs", key);
+    window.history.replaceState(null, "", url.toString());
+  }
+  updateAll();
+}
+
 function updateAll() {
-  if (!state.snp) return;
+  if (state.viewMode === "snp" && !state.snp) return;
+  if (state.viewMode === "pgs" && !activePgsTrait()) return;
   applyFilters();
-  renderTargetsAndKPIs();
+  if (state.viewMode === "pgs") renderPgsControlsAndKPIs();
+  else renderTargetsAndKPIs();
   renderMapSVG();
   renderSummaryCharts();
   renderTable();
@@ -1684,6 +2281,38 @@ async function loadSnp(query, preferredTarget = null) {
 }
 
 function exportCSV() {
+  const cell = (v) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  if (state.viewMode === "pgs" && state.pgsData) {
+    const traits = state.pgsData.traits;
+    const eyeTr = state.pgsMap.get("EYE");
+    const cols = [
+      "sample_id", "lab_id", "paper_id", "conclusive_region", "assigned_region",
+      "nuts_region", "province", "lat", "lon", "confidence", "group", "sex", "east_eurasian_pct",
+      ...traits.flatMap((t) => [`${t.key}_z_raw`, `${t.key}_z_g25adj`]),
+      ...(eyeTr && eyeTr.probs ? ["EYE_p_brown", "EYE_p_interm", "EYE_p_blue"] : []),
+    ];
+    const lines = [cols.join(",")];
+    for (const s of state.filtered) {
+      lines.push(
+        [
+          s.id, s.lab, s.pid, s.creg, s.reg, s.nuts, s.prov_name, s.lat, s.lon,
+          s.conf, s.grp, s.sex, s.ee,
+          ...traits.flatMap((t) => [t.z_raw[s.i], t.z_adj[s.i]]),
+          ...(eyeTr && eyeTr.probs ? eyeTr.probs.values[s.i] : []),
+        ].map(cell).join(",")
+      );
+    }
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `kars2021_polygenic_${traits.length}traits_n${state.filtered.length}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    return;
+  }
   if (!state.snp) return;
   const cols = [
     "rsid", "chrom", "pos", "genotype", "metric", "metric_num", "metric_den",
@@ -1692,10 +2321,6 @@ function exportCSV() {
     "confidence", "group", "sex", "ydna", "yfull", "mtdna", "east_eurasian_pct",
     "top_moriopoulos_ref", "top_moriopoulos_dist", "best_2way_oracle",
   ];
-  const cell = (v) => {
-    const s = v === null || v === undefined ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
   const lines = [cols.join(",")];
   const mLabel = metricLabel();
   for (const s of state.filtered) {
@@ -1827,21 +2452,24 @@ function exportPNG() {
     ctx.font = "bold 11px sans-serif";
     ctx.fillText(metricLabel(), lx + 11, ly + 17);
     const grad = ctx.createLinearGradient(lx + 11, 0, lx + lw - 11, 0);
-    for (const [t, [r, g, b]] of PALETTES[state.paletteKey].stops) grad.addColorStop(t, `rgb(${r},${g},${b})`);
+    for (const [t, [r, g, b]] of activePalette().stops) grad.addColorStop(t, `rgb(${r},${g},${b})`);
     ctx.fillStyle = grad;
     roundRect(ctx, lx + 11, ly + 23, lw - 22, 11, 5);
     ctx.fill();
     ctx.fillStyle = "#434e5a";
     ctx.font = "10px monospace";
-    ctx.fillText(fmtPct(state.scaleMin, 0), lx + 11, ly + 46);
+    const isPgs = state.viewMode === "pgs";
+    ctx.fillText(isPgs ? fmtSD(state.scaleMin, 2) : fmtPct(state.scaleMin, 0), lx + 11, ly + 46);
     ctx.textAlign = "center";
-    ctx.fillText(fmtPct((state.scaleMin + state.scaleMax) / 2, 0), lx + lw / 2, ly + 46);
+    ctx.fillText(isPgs ? "0.00 SD" : fmtPct((state.scaleMin + state.scaleMax) / 2, 0), lx + lw / 2, ly + 46);
     ctx.textAlign = "right";
-    ctx.fillText(fmtPct(state.scaleMax, 0), lx + lw - 11, ly + 46);
+    ctx.fillText(isPgs ? fmtSD(state.scaleMax, 2) : fmtPct(state.scaleMax, 0), lx + lw - 11, ly + 46);
 
     const a = document.createElement("a");
     a.href = out.toDataURL("image/png");
-    a.download = `${state.snp.rsid}_${state.mode}_${state.target}_${state.layer}.png`;
+    a.download = isPgs
+      ? `PGS_${state.pgsKey}_${state.pgsScale}${state.pgsAdj ? "_G25adj" : ""}_${state.layer}.png`
+      : `${state.snp.rsid}_${state.mode}_${state.target}_${state.layer}.png`;
     a.click();
   };
   img.src = url;
@@ -1906,7 +2534,27 @@ function renderMethodology() {
       <li>Anatolian Turkish cohorts from Western (<code>TR-W</code>), Central (<code>TR-C</code>), and Southern (<code>TR-S</code>) Türkiye share substantial genetic overlap, so inferred province assignments for unlabeled individuals are probabilistic proxies, not documented birthplaces. Use the <strong>TR-X Only</strong> filter whenever you want strictly paper-labeled macro-regions.</li>
       <li>Duplicate rows in the source Google Sheet for <code>SRS8752294</code> and <code>SRS8752266</code> were deduplicated to their primary entry matching the dataset filename. <code>Case_LP6008176-DNA_D11</code> is absent from the sheet. Twelve samples whose lab-ID match was flagged uncertain carry an <code>LP…_SRS…</code> prefix in <code>G25_coordinates.txt</code> and a badge in the Sample tab.</li>
       <li><strong>Smooth IDW</strong> mode renders a distance-weighted Gaussian kernel (bandwidth σ) over sample alleles/genotypes; sparse zones interpolate smoothly between neighboring dots, so inspect the sample overlay and region 95% Wilson CIs alongside the surface.</li>
-    </ul>`;
+    </ul>
+
+    ${state.pgsData ? `
+    <h3>5. Polygenic Scores — ${state.pgsData.traits.length} Traits Across ${PGS_CAT_ORDER.length} Categories</h3>
+    <p>All ${state.pgsData.traits.length} polygenic scores are precomputed offline against all 773 Kars et al. 2021 genomes (bundled statically in <code>data/pgs.json</code>) and organized into five categories:</p>
+    <ul>
+      <li><strong>Physical (4):</strong> Heel BMD, Morning Person (Chronotype), and BMI combine standardized Weissbrod et al. <em>Nat Genet</em> 2022 UKBB 3-model ensembles (<code>BOLT-LMM + SBayesR + PolyFun-pred</code>); Adult Height uses Yengo et al. <em>Nature</em> 2022 GIANT 5.4M multi-ancestry weights (<code>PGS002802</code>).</li>
+      <li><strong>Coloration &amp; Appearance (5):</strong> Eye Color (Lighter / Blue) uses the exact published 6-SNP <strong>HIrisPlex-S / IrisPlex</strong> multinomial logistic regression model (Walsh et al. 2011; Chaitanya et al. 2018: <code>rs12913832</code>, <code>rs1800407</code>, <code>rs12896399</code>, <code>rs16891982</code>, <code>rs1393350</code>, <code>rs12203592</code>). Lighter Hair Pigmentation, Skin Tanning Ease, and Male Pattern Baldness (sign-inverted from UKBB Balding Type 1 = no hair loss and cross-checked <em>r</em> = +0.76 vs Privé <code>PGS003558</code>) use Weissbrod 2022 3-model ensembles. Skin Color (Lightness) uses Privé 2022 UKBB Field 1717 LDpred2 (<code>PGS002110</code>, inverted) augmented with <code>SLC24A5 rs1426654</code>. Hair and Skin probability bars display ordered-probit Bayes posteriors derived from each trait's PGS (<em>r</em> = 0.66 and <em>r</em> = 0.50) under Anatolian priors.</li>
+      <li><strong>Cognitive &amp; Education (3):</strong> Educational Attainment uses Chen et al. <em>Nat Hum Behav</em> 2024 cross-ancestry EUR+EAS meta-analysis (<code>GCST90296499</code>, N=932k; SSGAC 766k EUR excl. 23andMe + 165k EAS); Intelligence uses Van den Berg et al. <em>Nat Genet</em> 2026 combined UKBB Fluid Intelligence + COGENT (Zenodo 21167984, N=490k); Non-Cognitive EA Skills uses Demange et al. <em>Nat Genet</em> 2021 GWAS-by-subtraction (<code>GCST90011874</code>, N=511k), all adjusted via 5-chain block-wise <code>LDpred2-auto</code> (orthogonality verified: <em>r</em> = +0.62 EA–Intelligence, +0.60 EA–NonCog, +0.03 Intelligence–NonCog).</li>
+      <li><strong>Personality (5):</strong> All five Big Five traits (Neuroticism N=1.10M, Extraversion N=619k, Openness N=568k, Conscientiousness N=608k, Agreeableness N=568k) use the official Schwaba et al. <em>Nature</em> 2026 ReGPC EUR <code>SBayesR</code> polygenic index weights (OSF <code>hgnsm</code>; Neuroticism cross-checked <em>r</em> = +0.62 vs Weissbrod <code>PGS002708</code>).</li>
+      <li><strong>Psychiatric &amp; Behavioral (10):</strong> Eight European PGC / Genomic SEM GWAS releases adjusted via 5-chain block-wise <code>LDpred2-auto</code> (PSD distance-tapered local LD, ≤350 kb), plus PGS Catalog <code>PGS002790</code> (SDPR ASD) and a 4-indicator open composite for Externalizing Behavior (Risk <code>PGS000205</code> + Alcohol <code>PGS000201</code> + Smoking <code>PGS003360</code> + Demontis 2023 ADHD).</li>
+    </ul>
+    <table class="cv-table">
+      <thead><tr><th>Category &amp; Trait</th><th>SNPs</th><th>EUR R²</th><th>G25 R²</th><th>Source</th></tr></thead>
+      <tbody>${PGS_CAT_ORDER.map((cat) => {
+        const grp = state.pgsData.traits.filter((t) => t.category === cat);
+        return `<tr style="background:var(--surface-alt);font-weight:700"><td colspan="5">${esc(cat)} (${grp.length})</td></tr>` +
+          grp.map((t) => `<tr><td><strong>${esc(t.short)}</strong> · ${esc(t.name)}</td><td>${t.matched_snps.toLocaleString()}</td><td>~${Math.round(t.eur_r2 * 100)}%</td><td>${(t.ancestry_r2 * 100).toFixed(1)}%</td><td>${esc(t.source)}</td></tr>`).join("");
+      }).join("")}</tbody>
+    </table>
+    <p style="margin-top:8px"><strong>Ancestry &amp; portability caveat:</strong> All scores are standardized within the 773 Kars et al. samples (mean 0, SD 1) and trained primarily on European cohorts. Top-10 G25 ancestry axes explain <strong>0.8%–18.4%</strong> of raw PGS variance across Türkiye — reflecting real pigmentation &amp; height clines as well as drift, population stratification, and LD portability artifacts for cognitive, personality, and psychiatric traits. Toggle <em>Regress out top-10 G25 ancestry axes</em> to inspect ancestry-residualized scores, and use <em>Shrunk (r·z SD)</em> to view reliability-attenuated expectations and 50% intervals.</p>` : ""}`;
 }
 
 // Pan & zoom pointer wiring
@@ -1971,6 +2619,22 @@ function zoomAt(cx, cy, factor, immediate = false) {
 }
 
 function wireControls() {
+  // Top-level Single SNP vs Polygenic (10) mode switch
+  document.querySelectorAll("[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setViewMode(btn.dataset.view));
+  });
+  document.querySelectorAll("[data-pgs-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.pgsScale = btn.dataset.pgsScale;
+      document.querySelectorAll("[data-pgs-scale]").forEach((b) => b.classList.toggle("active", b === btn));
+      updateAll();
+    });
+  });
+  $("chk-pgs-adj").addEventListener("change", (ev) => {
+    state.pgsAdj = ev.target.checked;
+    updateAll();
+  });
+
   // Search form & autocomplete
   const input = $("snp-input");
   const dd = $("search-dropdown");
@@ -2092,14 +2756,14 @@ function wireControls() {
   // Map toolbar
   $("btn-scale-mode").addEventListener("click", (ev) => {
     state.autoScale = !state.autoScale;
-    ev.currentTarget.textContent = state.autoScale ? "Auto scale" : "0–100%";
+    ev.currentTarget.textContent = state.autoScale ? "Auto scale" : (state.viewMode === "pgs" ? "Fixed SD" : "0–100%");
     ev.currentTarget.classList.toggle("active", !state.autoScale);
     renderMapSVG();
     renderSummaryCharts();
   });
   $("btn-palette").addEventListener("click", (ev) => {
     state.paletteKey = state.paletteKey === "terracotta" ? "teal" : "terracotta";
-    ev.currentTarget.textContent = PALETTES[state.paletteKey].name;
+    ev.currentTarget.textContent = activePalette().name;
     renderMapSVG();
     renderSummaryCharts();
   });
@@ -2164,16 +2828,50 @@ function wireControls() {
 }
 
 async function init() {
-  const [boot, trGeo, nbGeo] = await Promise.all([
+  const [boot, trGeo, nbGeo, pgs] = await Promise.all([
     fetch("./data/bootstrap.json").then((r) => r.json()),
     fetch("./data/geo/tr-provinces.geojson").then((r) => r.json()),
     fetch("./data/geo/neighbors.geojson").then((r) => r.json()),
+    fetch("./data/pgs.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
     staticStore.loadDirs(),
   ]);
   state.meta = boot.meta;
   state.samples = boot.samples;
   state.provincesGeo = trGeo;
   state.neighborsGeo = nbGeo;
+  if (pgs && pgs.traits) {
+    state.pgsData = pgs;
+    for (const t of pgs.traits) state.pgsMap.set(t.key, t);
+    if (!state.pgsMap.has(state.pgsKey) && pgs.traits.length) state.pgsKey = pgs.traits[0].key;
+    const catDefs = [
+      { key: "all", label: "All", short: "All", count: pgs.traits.length },
+      ...PGS_CAT_ORDER.map((c) => ({
+        key: c,
+        label: c,
+        short: PGS_CAT_SHORT[c],
+        count: pgs.traits.filter((t) => t.category === c).length,
+      })),
+    ];
+    const pStrip = $("pgs-strip");
+    pStrip.innerHTML = catDefs
+      .map((c) => `<button type="button" class="cat-tab${c.key === state.pgsCategory ? " active" : ""}" role="tab" aria-selected="${c.key === state.pgsCategory ? "true" : "false"}" data-pgs-cat="${esc(c.key)}"><span>${esc(c.label)}</span><span class="cat-cnt">${c.count}</span></button>`)
+      .join("");
+    pStrip.querySelectorAll(".cat-tab").forEach((ch) => {
+      ch.addEventListener("click", () => selectPgsCategory(ch.dataset.pgsCat));
+    });
+    const pPills = $("pgs-cat-pills");
+    if (pPills) {
+      pPills.innerHTML = catDefs
+        .map((c) => `<button type="button" class="pgs-cat-pill-btn${c.key === state.pgsCategory ? " active" : ""}" role="tab" aria-selected="${c.key === state.pgsCategory ? "true" : "false"}" data-pgs-cat="${esc(c.key)}">${esc(c.short)} (${c.count})</button>`)
+        .join("");
+      pPills.querySelectorAll(".pgs-cat-pill-btn").forEach((ch) => {
+        ch.addEventListener("click", () => selectPgsCategory(ch.dataset.pgsCat));
+      });
+    }
+  } else {
+    const pgsBtn = document.querySelector("[data-view='pgs']");
+    if (pgsBtn) pgsBtn.classList.add("hidden");
+  }
 
   // Populate quick presets in topbar
   const strip = $("preset-strip");
@@ -2182,7 +2880,7 @@ async function init() {
   }
   const shortTag = (lbl) => lbl.split("·")[0].trim();
   strip.innerHTML = boot.meta.presets
-    .slice(0, 5)
+    .slice(0, 3)
     .map((p) => `<button type="button" class="preset-chip" data-rsid="${p.rsid}" title="${esc(p.label)} (chr${p.chrom}:${p.pos.toLocaleString()}, ${p.allele}=${(p.freq * 100).toFixed(1)}%)"><strong>${p.rsid}</strong>${esc(shortTag(p.label))}</button>`)
     .join("");
   strip.querySelectorAll(".preset-chip").forEach((ch) => {
@@ -2209,8 +2907,20 @@ async function init() {
   wirePanZoom();
   computeBaseTransform();
 
-  const initialSnp = new URLSearchParams(window.location.search).get("snp") || "rs4307059";
+  const params = new URLSearchParams(window.location.search);
+  const initialSnp = params.get("snp") || "rs4307059";
   await loadSnp(initialSnp);
+  if (params.get("view") === "pgs" && state.pgsData) {
+    const catParam = params.get("cat");
+    if (catParam && (catParam === "all" || PGS_CAT_ORDER.includes(catParam))) {
+      state.pgsCategory = catParam;
+      state.pgsSampleCat = catParam;
+    }
+    if (params.get("pgs") && state.pgsMap.has(params.get("pgs").toUpperCase())) {
+      state.pgsKey = params.get("pgs").toUpperCase();
+    }
+    setViewMode("pgs");
+  }
 }
 
 init().catch((err) => {

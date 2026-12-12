@@ -22,7 +22,12 @@
       </div>
     </div>
 
-    <div class="search-wrap">
+    <div class="view-switch" role="tablist" aria-label="Atlas analysis mode">
+      <button type="button" class="vs-btn active" data-view="snp" role="tab" aria-selected="true">Single SNP</button>
+      <button type="button" class="vs-btn" data-view="pgs" role="tab" aria-selected="false">Polygenic (27)</button>
+    </div>
+
+    <div class="search-wrap" id="snp-search-wrap">
       <form id="snp-search-form" class="search-form" autocomplete="off">
         <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="7.5"/>
@@ -42,6 +47,7 @@
 
     <div class="topbar-actions">
       <div id="preset-strip" class="preset-strip" aria-label="Example SNPs"></div>
+      <div id="pgs-strip" class="preset-strip pgs-cat-strip hidden" role="tablist" aria-label="Polygenic trait categories"></div>
       <button id="btn-methodology" class="ghost-btn" type="button">Methodology</button>
     </div>
   </header>
@@ -49,7 +55,7 @@
   <main class="workspace">
     <!-- Left Controls Rail -->
     <aside class="rail rail-left" aria-label="Map controls and filters">
-      <section class="panel-section snp-hero">
+      <section class="panel-section snp-hero" id="snp-hero-section">
         <div class="snp-title-row">
           <h2 id="snp-rsid">rs4307059</h2>
           <span id="snp-locus" class="mono-pill">chr5:25,967,703</span>
@@ -76,7 +82,7 @@
         <div id="search-error" class="inline-error hidden"></div>
       </section>
 
-      <section class="panel-section">
+      <section class="panel-section" id="snp-metric-section">
         <div class="section-head">
           <h3>Display Metric</h3>
           <span class="hint">GRCh37 strand</span>
@@ -87,6 +93,58 @@
           <button type="button" class="seg-btn" data-mode="carrier">Carrier</button>
         </div>
         <div id="target-list" class="target-list"></div>
+      </section>
+
+      <section class="panel-section snp-hero hidden" id="pgs-hero-section">
+        <div class="snp-title-row">
+          <h2 id="pgs-title" style="font-family:var(--font-serif);font-size:17px">Eye Color (Lighter / Blue)</h2>
+          <span id="pgs-r2-pill" class="mono-pill">EUR R² ~72%</span>
+        </div>
+        <div class="pgs-hero-cat-row">
+          <span id="pgs-cat-pill" class="pgs-cat-badge">Coloration &amp; Appearance</span>
+        </div>
+        <div id="pgs-source" class="snp-note">Chaitanya et al. FSI Genetics 2018</div>
+        <div id="pgs-hero-probs" class="pgs-hero-probs hidden"></div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span class="kpi-label">Active cohort</span>
+            <strong id="pgs-kpi-n" class="kpi-val tabular">773</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Cohort mean</span>
+            <strong id="pgs-kpi-mean" class="kpi-val tabular">+0.00 SD</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">G25 ancestry R²</span>
+            <strong id="pgs-kpi-anc" class="kpi-val tabular">—</strong>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Matched SNPs</span>
+            <strong id="pgs-kpi-snps" class="kpi-val tabular">—</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-section hidden" id="pgs-control-section">
+        <div class="section-head">
+          <h3>Polygenic Scale</h3>
+          <span class="hint">Within-cohort</span>
+        </div>
+        <div class="segmented segmented-2" role="group" aria-label="PGS scale mode">
+          <button type="button" class="seg-btn active" data-pgs-scale="z">Raw Z (SD)</button>
+          <button type="button" class="seg-btn" data-pgs-scale="shrunk">Shrunk (r·z SD)</button>
+        </div>
+        <label class="check-item mt-sm">
+          <input id="chk-pgs-adj" type="checkbox" />
+          <span>Regress out top-10 G25 ancestry axes</span>
+        </label>
+
+        <div class="section-head" style="margin-top:12px">
+          <h3 id="pgs-list-heading">All Traits (27)</h3>
+          <span class="hint">mean SD</span>
+        </div>
+        <div id="pgs-cat-pills" class="pgs-cat-pills" role="tablist" aria-label="Filter traits by category"></div>
+        <div id="pgs-trait-list" class="pgs-trait-list"></div>
       </section>
 
       <section class="panel-section">
@@ -253,6 +311,14 @@
           <div id="chart-groups" class="bar-chart bar-chart-compact"></div>
         </section>
 
+        <section class="panel-section hidden" id="pgs-overview-section">
+          <div class="section-head">
+            <h3 id="pgs-overview-heading">Active Cohort · All 27 Traits</h3>
+            <span id="pgs-overview-tag" class="hint">mean SD</span>
+          </div>
+          <div id="pgs-overview-cards" class="pgs-cards-stack"></div>
+        </section>
+
         <section class="panel-section" id="hwe-section">
           <div class="section-head">
             <h3>Genotypes vs. HWE</h3>
@@ -281,7 +347,7 @@
           <input id="table-filter" class="select-input" type="text" placeholder="Filter ID, province, group, ref…" />
           <select id="table-sort" class="select-input">
             <option value="id">Sort: ID</option>
-            <option value="gt">Sort: Genotype</option>
+            <option value="gt">Sort: Genotype / Score</option>
             <option value="reg">Sort: Region</option>
             <option value="prov">Sort: Province</option>
             <option value="dist">Sort: Closest G25 dist</option>
@@ -294,7 +360,7 @@
             <thead>
               <tr>
                 <th>Sample</th>
-                <th>GT</th>
+                <th id="th-gt">GT</th>
                 <th>Reg</th>
                 <th>Province</th>
                 <th>Top Moriopoulos</th>

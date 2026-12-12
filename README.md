@@ -12,10 +12,11 @@ Interactive static web atlas visualizing allele, diploid genotype (e.g., `T;T`),
 ## Features
 - Search any of the 1,516,841 SNPs by `rsID` (with prefix autocomplete) or GRCh37 position/window (`5:25967703`, `chr5:25900000-26000000`).
 - Switch between **Single Allele**, **Genotype**, and **Carrier** frequencies with exact Hardy-Weinberg test *p*-values.
+- **Polygenic (27) mode:** Explore 27 genome-wide polygenic scores across **5 categories** (`Physical`, `Coloration & Appearance`, `Cognitive & Education`, `Personality`, `Psychiatric & Behavioral`), including exact 6-SNP HIrisPlex-S eye-color probabilities, hair/skin pigmentation breakdown bars, Raw Z vs Shrunk (*r*·*z*) scales, and top-10 G25 ancestry residualization.
 - Four offline Albers Equal-Area Conic map modes: **Smooth IDW** Gaussian kernel clipped to Türkiye, **6 Kars macro-regions** (`TR-B/W/N/C/S/E`), **7 official geographic regions**, and **81 provinces**, plus optional **Broader ancestral framing** (+Balkans, Crimea, Caucasus, Levant, Cyprus).
 - Filter by placement basis (`All`, `No Mixed`, `TR-X Only`), macro-region, genetic group, sex, placement confidence, and first-degree relatives.
-- Inspect any sample for its top 8 Moriopoulos 2026 scaled G25 distances, top 5 exact 2-way G25 oracles, haplogroups, Dodecad-K12b admixture, and G25 coordinate copy.
-- Export the current map as **PNG** or filtered per-sample calls as **CSV**.
+- Inspect any sample for its 27-trait polygenic profile, top 8 Moriopoulos 2026 scaled G25 distances, top 5 exact 2-way G25 oracles, haplogroups, Dodecad-K12b admixture, and G25 coordinate copy.
+- Export the current map as **PNG** or filtered per-sample calls / polygenic scores as **CSV**.
 
 ## Data Sources & Attribution
 - **Original study:** Kars et al. 2021 (*The genetic structure of the Turkish population reveals high levels of variation and admixture*, PNAS). Please cite the original study when using this data.
