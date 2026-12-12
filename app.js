@@ -1403,7 +1403,9 @@ function showAreaTooltip(ev, prop, agg) {
 function showSampleTooltip(ev, s) {
   const tt = $("tooltip");
   const isConc = KARS_ORDER.includes(s.creg);
-  const regText = isConc ? `${s.pid} (conclusive TR-${s.creg})` : `${s.pid ? s.pid + " · " : ""}inferred TR-${s.reg}`;
+  const regText = isConc
+    ? (s.reg === s.creg ? `${s.pid} (conclusive TR-${s.creg})` : `${s.pid} (TR-${s.creg} → genetic TR-${s.reg})`)
+    : `${s.pid ? s.pid + " · " : ""}inferred TR-${s.reg}`;
   const o0 = s.oracles[0];
   let pillHtml = "";
   let extraPgs = "";
@@ -2005,7 +2007,7 @@ function renderSampleDetail(s) {
     </div>
     <div class="badge-row">
       <span class="tag">${esc(s.grp)}</span>
-      <span class="tag conf-${s.conf}">${isConc ? `Conclusive TR-${s.creg}` : `Inferred TR-${s.reg}`} · ${confLabel}</span>
+      <span class="tag conf-${s.conf}">${isConc ? (s.reg === s.creg ? `Conclusive TR-${s.creg}` : `PaperID TR-${s.creg} → Genetic TR-${s.reg}`) : `Inferred TR-${s.reg}`} · ${confLabel}</span>
       ${s.lang ? `<span class="tag">${esc(s.lang)}</span>` : ""}
       ${s.unc ? `<span class="tag conf-low">Uncertain LP↔SRS sheet match</span>` : ""}
       ${s.rel ? `<span class="tag conf-low">1st-degree relative</span>` : ""}
@@ -2042,7 +2044,11 @@ function renderSampleDetail(s) {
         .join("")}</div>
     </div>
 
-    ${s.notes && s.notes.length ? `<div class="sd-block"><h4>Sample Sheet Oracle / Notes</h4>${s.notes.map((n) => `<div class="sheet-note-item">${esc(n)}</div>`).join("")}</div>` : ""}
+    ${s.notes && s.notes.length ? `<div class="sd-block"><h4>Casper Sheet — Dodecad-K12b Oracle &amp; IBD Notes</h4>${s.notes.map((n) => {
+      const isOracle = n.includes("@");
+      const lbl = isOracle ? "K12b Oracle" : "IBD / Note";
+      return `<div class="sheet-note-item"><strong style="color:var(--muted);font-weight:600">${lbl}:</strong> ${esc(n)}</div>`;
+    }).join("")}${s.notes.some((n) => n.includes("@")) ? `<p class="method-note" style="margin-top:4px"><code>@</code> values are 12-component Dodecad-K12b calculator distances, not documented birthplaces.</p>` : ""}</div>` : ""}
 
     <div class="sd-block">
       <h4>Dodecad-K12b Admixture</h4>
@@ -2513,10 +2519,10 @@ function renderMethodology() {
 
     <h3>2. Geographic Placement Strategy</h3>
     <ul>
-      <li><strong>Conclusive PaperID macro-region (289 unique samples; High confidence):</strong> Samples carrying <code>TR-B</code> (Balkan/Thrace), <code>TR-W</code> (West), <code>TR-N</code> (North), <code>TR-C</code> (Central), <code>TR-S</code> (South), or <code>TR-E</code> (East) are strictly constrained inside that region and positioned via a local inverse-distance softmax average (≤260 km around the best in-region Moriopoulos match, preventing opposite-coast shrinkage).</li>
-      <li><strong>Unknown / unlabeled samples (484 samples):</strong> Samples with <code>TR-U</code> or no <code>PaperID</code> are placed using group-guided local Moriopoulos G25 affinity inside Türkiye. Diaspora/border groups without a non-default <code>TR-X</code> code (e.g., Balkan Turk/Pomak, Albanian, Bosnian, Roma, Cypriot, Crimean Tatar, Caucasian, Iraqi/Syrian) are anchored in a representative Turkish macro-region on the Turkey view and shown at their unconstrained regional coordinates when <em>Broader ancestral framing</em> is enabled.</li>
-      <li><strong>Mixed samples:</strong> When an exact 2-way Moriopoulos G25 mixture lowers Euclidean distance below 82% of the best single-population distance, the midpoint weighted by admixture proportion is used and marked <em>low confidence</em>.</li>
-      <li><strong>YFull tag note:</strong> Sample <code>SRS8752318</code> (<code>TR-U24</code>) carries tag <code>TUR [TR-38]</code> in the sheet's <em>All Samples</em> tab and is anchored in Kayseri.</li>
+      <li><strong>Explicit GEDmatch IBD &amp; plate tags (12 samples; High confidence):</strong> Documented province-level GEDmatch IBD notes (e.g., Kayseri, Kastamonu, Tunceli, Erzurum, Ahıska/Ardahan) and YFull plate tag <code>TUR [TR-38]</code> (<code>SRS8752318</code>, Kayseri) take first priority, and all 3 documented first-degree relative pairs (<code>SRS8752160/SRS8752538</code>, <code>SRS8752829/SRS8752732</code>, <code>SRS8752329/SRS8752330</code>) are co-located in the same province.</li>
+      <li><strong>Conclusive PaperID macro-region (289 unique samples):</strong> Samples carrying <code>TR-B</code> (Balkan/Thrace), <code>TR-W</code> (West), <code>TR-N</code> (North), <code>TR-C</code> (Central), <code>TR-S</code> (South), or <code>TR-E</code> (East) are constrained inside that macro-region and assigned directly to the exact province of their closest raw Euclidean Moriopoulos G25 in-region reference (zero sample-size bias and zero cross-province midpoint drift). Eight unmistakable cross-Turkey internal migrants (where forcing <code>PaperID</code> incurs a severe G25 penalty &gt;0.025 and distance &gt;0.055 outside the group's home region — e.g., Laz/Pontic Eastern Black Sea sampled in <code>TR-W</code>, Balkan Turks in <code>TR-S/C/N</code>, Roma in <code>TR-W</code>, Caucasian in <code>TR-B</code>) are placed in their genetic ancestral region and transparently badged <code>PaperID TR-X → Genetic TR-Y</code>.</li>
+      <li><strong>Unknown / unlabeled samples (484 samples):</strong> Samples with <code>TR-U</code> or no <code>PaperID</code> are placed at the exact province of their closest family-compatible raw Euclidean Moriopoulos G25 reference inside Türkiye (including dedicated Karapapakh Kars/Iğdır/Ardahan and Istanbul/Balıkesir Balkan references). Diaspora/border groups lacking in-Turkey provincial reference coverage (East Thrace Rumelian/Albanian/Bosnian, Crimean Tatar/Nogai, North Caucasian, Cypriot, Roma, Alawite, Iraqi/Syrian) are anchored cleanly across their characteristic settlement provinces on the Turkey view and shown at their closest global/neighboring population when <em>Broader ancestral framing</em> is enabled.</li>
+      <li><strong>Mixed samples:</strong> Placed at their closest in-Turkey Moriopoulos G25 reference (or constrained to <code>PaperID</code> / IBD note when known) without distorting across unrelated midpoint provinces, and marked <em>low confidence</em>.</li>
     </ul>
 
     <h3>3. Held-Out Cross-Validation (Hiding PaperID)</h3>
